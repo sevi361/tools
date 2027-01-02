@@ -26,8 +26,7 @@ taken):
   from the ramdisk, or with an app where the ramdisk doesn't start
   ([The helper that resizes](#the-helper-that-resizes)). The run goes on with
   the install by itself. Greyed where no helper fits the device or its iOS
-  (a 32-bit board above iOS 10.2.1, an A12 or A13 outside iOS or with an
-  iOS the app doesn't cover).
+  (an A12 or A13 outside iOS or with an iOS the app doesn't cover).
 - **Erase iPadOS**: the system gets the whole storage
   ([Erasing iPadOS](#erasing-ipados)). Greyed on the 32-bit boards. On a
   Fire TV Stick or a Galaxy it is the one way onto the device, approved
@@ -276,7 +275,7 @@ palera1n and checkra1n are boot routes too, so they have no short form here:
 | `checkra1n` | the same with checkra1n (iOS 12 to 14) |
 | `dopamine` | a helper app is signed with your Apple ID and installed while iPadOS runs; no DFU mode for this step |
 | `amethyst` | the same in the Amethyst app, for iOS 12.0 to 13.7 (where the data puts it); the device restarts once on the way |
-| `ramdisk` | the device goes through DFU mode into Apple's own restore system, and iOS is resized from there without starting it and without a jailbreak. The first choice on A7 to A10X with iOS 12 and later, and on A5 to A6X up to iOS 10.2.1 ([resize.md](resize.md)) |
+| `ramdisk` | the device goes through DFU mode into Apple's own restore system, and iOS is resized from there without starting it and without a jailbreak. The first choice on A7 to A10X with iOS 12 and later, and on A5 to A6X on every iOS version ([resize.md](resize.md)) |
 
 With `dopamine` and `amethyst` the run asks for the Apple ID and its password
 (`--apple-id ID`, `--apple-password-file FILE`), then for the code Apple

@@ -13,6 +13,11 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- `orchard resize --ramdisk` and the installer's ramdisk resize are offered on
+  the iPhone 5, iPhone 5c and iPad 4 on iOS 10.3 and later too. They keep HFS+
+  there (read from an iPhone 5 on iOS 10.3.4); the limit at iOS 10.2.1 came
+  from the belief that they had moved to APFS. No iPhone 5, 5c or iPad 4 has
+  run the resize yet.
 - `orchard launch --list` leaves a device that waits in m1n1 there, also where
   m1n1 can't read its storage or nothing is installed. It restarted the device
   and went on to start it.

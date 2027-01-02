@@ -9,8 +9,8 @@ make room after it, or larger again. In a terminal it asks for everything it
 needs, one question at a time: the device where several are connected, the
 access method where several fit, and the size.
 
-On A7 to A10X devices with iOS 12 or later, and on A5 to A6X devices up to
-iOS 10.2.1, the recommended method is the
+On A7 to A10X devices with iOS 12 or later, and on every A5 to A6X device,
+the recommended method is the
 [ramdisk](#without-starting-ios-ramdisk): the computer does the resize
 from Apple's restore system, and no app is put on the device.
 
@@ -50,7 +50,7 @@ command looks at the connected device (running iOS, or in DFU or recovery
 mode) and offers the routes that fit it, the installer's own choice first;
 Enter takes that one, and without a terminal it is taken without asking.
 That choice is the [ramdisk route](#without-starting-ios-ramdisk) on A7 to
-A10X with iOS 12 or later and on A5 to A6X up to iOS 10.2.1, Dopamine on
+A10X with iOS 12 or later and on every A5 to A6X device, Dopamine on
 the A11 where it takes the iOS version, and otherwise the first route of the
 table that fits.
 
@@ -217,7 +217,8 @@ restart the device into iOS, once no resize runs.
 
 The same command resizes the 32-bit devices, whose storage is HFS+ on
 Apple's LwVM partition table instead of APFS: iPhone 4s, 5 and 5c, iPad 2,
-3 and 4, iPad mini, iPod touch 5 and the Apple TV 3, on iOS up to 10.2.1.
+3 and 4, iPad mini, iPod touch 5 and the Apple TV 3, on every iOS version
+they run (iPhone 5, 5c and iPad 4 keep HFS+ on iOS 10.3 too).
 It starts the restore system of Apple's that orchard's board data names
 for the device (iOS 8.4.1 on the iPhone 4s) with a program of ours in place of Apple's restore program; the
 kernel's own HFS resize moves the files, and the program writes the
