@@ -13,6 +13,9 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- `orchard launch --list` leaves a device that waits in m1n1 there, also where
+  m1n1 can't read its storage or nothing is installed. It restarted the device
+  and went on to start it.
 - With several devices connected, every command lists them at once and any can
   be picked. It no longer waits up to 6 seconds for one that doesn't answer,
   and no longer asks to unplug devices because none has said which one it is.

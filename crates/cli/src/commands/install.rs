@@ -4528,17 +4528,10 @@ fn parked(args: &LaunchArgs, out: &mut Out, usb: &orchard_usb::Device) -> Option
     }
     let (mut manager, entries) = match launcher::list_connected(usb, Some("the m1n1 already running")) {
         Ok(listed) => listed,
-        Err(e) => {
-            out.warn(&e);
-            restart_from(out, "It can't start the system");
-            return None;
-        }
+        Err(e) => return unreadable(args, out, &e.to_string(), |out| restart_from(out, "It can't start the system")),
     };
     if entries.is_empty() {
-        launcher::restart(&mut manager);
-        out.fail(orchard_flow::for_device("Nothing to start on this iPad"));
-        out.sub("No installed system was found on it. Install one first. It restarts into its own system.");
-        return Some(finish(out, Exit::Failed, "nothing-installed", "no installed system"));
+        return Some(nothing_parked(args, out, || launcher::restart(&mut manager)));
     }
     let default = entries.iter().position(|entry| entry.default).unwrap_or(0);
     let index = match choose_entry(out, args, &entries, default) {
@@ -4563,6 +4556,37 @@ fn parked(args: &LaunchArgs, out: &mut Out, usb: &orchard_usb::Device) -> Option
     say_starting(out, &entry_labels(&entries)[index], w);
     Some(finish(out, Exit::Done, "done", ""))
 }
+
+/// The m1n1 a device waits in can't read its systems. A launch goes on from
+/// the device's own system (`restart`); `--list` only looks, so it ends
+/// there and the device stays as it is.
+fn unreadable(args: &LaunchArgs, out: &mut Out, why: &str, restart: impl FnOnce(&mut Out)) -> Option<ExitCode> {
+    if args.list {
+        out.fail(why);
+        out.sub(STAYS_IN_M1N1);
+        return Some(finish(out, Exit::Failed, "proxy", why));
+    }
+    out.warn(why);
+    restart(out);
+    None
+}
+
+/// Nothing is installed on a device that waits in m1n1: a launch takes it
+/// back to its own system (`restart`), `--list` leaves it.
+fn nothing_parked(args: &LaunchArgs, out: &mut Out, restart: impl FnOnce()) -> ExitCode {
+    out.fail(orchard_flow::for_device("Nothing to start on this iPad"));
+    out.sub("No installed system was found on it. Install one first.");
+    if args.list {
+        out.sub(STAYS_IN_M1N1);
+    } else {
+        restart();
+        out.sub("It restarts into its own system.");
+    }
+    finish(out, Exit::Failed, "nothing-installed", "no installed system")
+}
+
+/// What `--list` says of a device it found in m1n1 and has nothing of.
+const STAYS_IN_M1N1: &str = "It stays in m1n1: --list changes nothing.";
 
 /// The installed system runs on the device already. A plain launch is done;
 /// one that names an entry (or lists them) goes on (None): the flow
@@ -5270,6 +5294,29 @@ mod tests {
         assert!(!restarts_linux(&args));
         assert!(linux_running(&args, &mut out).is_some());
         assert!(screen.take().contains("is running on it already"));
+    }
+
+    /// 2027-01-02, an iPhone 5: `launch --from-proxy --list` restarted it
+    /// out of m1n1, which couldn't read its storage, and went on to kDFU.
+    #[test]
+    fn a_list_never_takes_a_device_out_of_m1n1() {
+        let screen = Screen::default();
+        let mut out = Out { term: Term::to(Box::new(screen.clone())), json: false };
+        for (given, restarts) in [(&["--from-proxy", "--list"][..], false), (&["--list"][..], false), (&["--from-proxy"][..], true), (&["--entry", "a"][..], true)] {
+            let args = launch_args(given).unwrap();
+            let mut restarted = false;
+            // m1n1 can't read the storage: a launch goes on, --list ends.
+            let ended = unreadable(&args, &mut out, "no storage support", |_| restarted = true);
+            assert_eq!((restarted, ended.is_some()), (restarts, !restarts), "{given:?}");
+            let shown = screen.take();
+            assert!(shown.contains("no storage support") && shown.contains("It stays in m1n1") != restarts, "{given:?}: {shown}");
+            // Nothing is installed: both end.
+            let mut restarted = false;
+            nothing_parked(&args, &mut out, || restarted = true);
+            assert_eq!(restarted, restarts, "{given:?}");
+            let shown = screen.take();
+            assert!(shown.contains("It restarts into its own system") == restarts && shown.contains("It stays in m1n1") != restarts, "{given:?}: {shown}");
+        }
     }
 
     #[test]
