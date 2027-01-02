@@ -31,8 +31,69 @@ const MAX_RAMDISK: u64 = 256 << 20;
 const RESTORE_RAMDISK: &str = "RestoreRamDisk";
 const RESTORE_KERNEL: &str = "RestoreKernelCache";
 /// The program launchd starts in a 32-bit restore ramdisk, which drives
-/// Apple's restore. Ours takes its place (ramdisk/arm32/resize.c).
+/// Apple's restore and holds the screen and USB. It stays as it is.
 pub const RESTORED: &str = "usr/local/bin/restored_external";
+
+/// Where the 32-bit program goes in Apple's restore ramdisk: the place of
+/// `asr`, which only a restore starts. restored_external stays Apple's own,
+/// so the screen (Apple's logo and bar) and USB are its, as where the
+/// 64-bit program takes PurpleReverseProxy's place. The 8.4.1 ramdisk has
+/// no such helper and no free block, so a file is given up for it.
+pub const PROGRAM32: &str = "usr/sbin/asr";
+
+/// The launchd job that starts [`PROGRAM32`] when the ramdisk starts: the
+/// file of the crash reporter's job, which launchd starts on demand only.
+pub const PROGRAM32_JOB: &str = "System/Library/LaunchDaemons/com.apple.ReportCrash.restored.plist";
+
+/// [`PROGRAM32_JOB`]'s contents, as short as launchd takes them: in Apple's
+/// ramdisk the file is kept inside its attribute, which holds 229 bytes.
+/// Nothing of the program's goes to the console: the screen is
+/// restored_external's.
+pub const PROGRAM32_JOB_PLIST: &str = concat!(
+    r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>org.orchardlinux.ramdisk</string>"#,
+    r#"<key>ProgramArguments</key><array><string>/usr/sbin/asr</string></array><key>RunAtLoad</key><true/></dict></plist>"#
+);
+
+/// [`PROGRAM32_JOB_PLIST`] with spaces behind it up to `length` bytes; None
+/// where it is longer than that.
+pub fn program32_job(length: usize) -> Option<Vec<u8>> {
+    let mut job = PROGRAM32_JOB_PLIST.as_bytes().to_vec();
+    (job.len() <= length).then(|| {
+        job.resize(length, b' ');
+        job
+    })
+}
+
+/// Puts the 32-bit program, with its token behind it, and its launchd job
+/// into the restore ramdisk `disk`, and reads both back.
+pub fn place_program32(disk: &mut [u8], with_token: &[u8]) -> Result<()> {
+    let refused = |path: &'static str| {
+        move |refusal| match refusal {
+            orchard_formats::hfs_edit::Refusal::Format(e) => Error::from(e).context(path).context("the restore ramdisk"),
+            orchard_formats::hfs_edit::Refusal::TooLarge { needs, has, free } => {
+                Error::new(Code::TooLarge, format!("{path} takes {needs} bytes in the restore ramdisk; the file it replaces has {has}, and the ramdisk {free} free"))
+            }
+        }
+    };
+    orchard_formats::hfs_edit::replace(disk, PROGRAM32, with_token).map_err(refused(PROGRAM32))?;
+    // Apple's ramdisk keeps the small job file inside its attribute.
+    let mut job = PROGRAM32_JOB_PLIST.as_bytes().to_vec();
+    let inline = orchard_formats::hfs_edit::replace_inline(disk, PROGRAM32_JOB, |length| {
+        job = program32_job(length)?;
+        Some(job.clone())
+    })
+    .map_err(refused(PROGRAM32_JOB))?;
+    if !inline {
+        orchard_formats::hfs_edit::replace(disk, PROGRAM32_JOB, &job).map_err(refused(PROGRAM32_JOB))?;
+    }
+    for (path, data) in [(PROGRAM32, with_token), (PROGRAM32_JOB, &job[..])] {
+        let back = orchard_formats::hfs::Volume::open(&disk[..], 0).and_then(|mut volume| volume.read(path)).map_err(Error::from).context(path)?;
+        if back != data {
+            return Err(Error::new(Code::Format, "does not read back as written").context(path));
+        }
+    }
+    Ok(())
+}
 
 /// What a 32-bit iBEC is sent to start Apple's restore system, each an
 /// IMG3 file that is not encrypted ([`Plan::img3_restore`]).
@@ -558,16 +619,7 @@ impl Plan {
         let wrap = |name: &str, (bytes, payload): (Vec<u8>, Vec<u8>)| -> Result<Vec<u8>> { Ok(img3::Image::parse(&bytes).context(name.to_owned())?.plain(&payload).context(name.to_owned())?) };
         let (ramdisk, mut disk) = plain("RestoreRamDisk", MAX_RAMDISK)?;
         let with_token = [program, b"ORCHARD-TOKEN=", token.as_bytes()].concat();
-        orchard_formats::hfs_edit::replace(&mut disk, RESTORED, &with_token).map_err(|refusal| match refusal {
-            orchard_formats::hfs_edit::Refusal::Format(e) => Error::from(e).context(RESTORED).context("the restore ramdisk"),
-            orchard_formats::hfs_edit::Refusal::TooLarge { needs, has, free } => {
-                Error::new(Code::TooLarge, format!("the program takes {needs} bytes in the restore ramdisk; the file it replaces has {has}, and the ramdisk {free} free"))
-            }
-        })?;
-        let back = orchard_formats::hfs::Volume::open(&disk[..], 0).and_then(|mut volume| volume.read(RESTORED)).map_err(Error::from).context(RESTORED)?;
-        if back != with_token {
-            return Err(Error::new(Code::Format, "does not read back as the program").context(RESTORED));
-        }
+        place_program32(&mut disk, &with_token)?;
         Ok(Restore32 {
             ramdisk: wrap("RestoreRamDisk", (ramdisk, disk))?,
             devicetree: wrap("DeviceTree", plain("DeviceTree", MAX_IMAGE)?)?,
@@ -1687,8 +1739,9 @@ mod tests {
 
     /// A 32-bit board's restore system: each file decrypted with the board
     /// data's public key and not encrypted any more, the program with the
-    /// token behind it where restored_external was, the rest of the ramdisk
-    /// as it was. Without a key, or with a program that finds no room,
+    /// token behind it where asr was and its launchd job where the crash
+    /// reporter's was, the rest of the ramdisk (restored_external too) as it
+    /// was. Without a key, or with a program that finds no room,
     /// nothing is made.
     #[test]
     fn the_32_bit_restore_system_carries_the_program_unencrypted() {
@@ -1706,6 +1759,12 @@ mod tests {
             entry("/usr/local/bin", Kind::Folder),
             entry("/usr/local/bin/other", Kind::File(vec![9; 5000])),
             entry("/usr/local/bin/restored_external", Kind::File(vec![1; 20_000])),
+            entry("/usr/sbin", Kind::Folder),
+            entry("/usr/sbin/asr", Kind::File(vec![2; 20_000])),
+            entry("/System", Kind::Folder),
+            entry("/System/Library", Kind::Folder),
+            entry("/System/Library/LaunchDaemons", Kind::Folder),
+            entry("/System/Library/LaunchDaemons/com.apple.ReportCrash.restored.plist", Kind::File(vec![3; 282])),
         ];
         let options = orchard_formats::hfs_write::Options { name: "Restore".into(), block_size: 4096, created: 1, modified: 2, finder: [0; 32], min_size: 0, slack: 0 };
         let disk = orchard_formats::hfs_write::write(&entries, &options).unwrap();
@@ -1737,7 +1796,10 @@ mod tests {
         let ramdisk = payload(&made.ramdisk, b"ksdr");
         assert_eq!(ramdisk.len(), disk.len());
         let mut volume = Volume::open(&ramdisk[..], 0).unwrap();
-        assert_eq!(volume.read(RESTORED).unwrap(), [&program[..], b"ORCHARD-TOKEN=", token.as_bytes()].concat());
+        assert_eq!(volume.read(PROGRAM32).unwrap(), [&program[..], b"ORCHARD-TOKEN=", token.as_bytes()].concat());
+        assert_eq!(volume.read(PROGRAM32_JOB).unwrap(), PROGRAM32_JOB_PLIST.as_bytes());
+        // Apple's own restore program stays: the screen and USB are its.
+        assert_eq!(volume.read(RESTORED).unwrap(), vec![1; 20_000]);
         assert_eq!(volume.read("usr/local/bin/other").unwrap(), vec![9; 5000]);
 
         // A program larger than the file it replaces, in a ramdisk with no
@@ -1760,10 +1822,14 @@ mod tests {
         let mut disk = img3::Image::parse(&bytes).unwrap().decode(None).unwrap();
         let before = disk.clone();
         let with_token = [&program[..], b"ORCHARD-TOKEN=", "0123456789abcdef".repeat(4).as_bytes()].concat();
-        let replaced = orchard_formats::hfs_edit::replace(&mut disk, RESTORED, &with_token).unwrap_or_else(|_| panic!("the program finds no room"));
-        eprintln!("compressed: {}, takes {} of {} bytes, {} added", replaced.compressed.is_some(), replaced.takes, replaced.had, replaced.added);
+        let restored = orchard_formats::hfs::Volume::open(&before[..], 0).unwrap().read(RESTORED).unwrap();
+        place_program32(&mut disk, &with_token).unwrap();
         let mut volume = orchard_formats::hfs::Volume::open(&disk[..], 0).unwrap();
-        assert_eq!(volume.read(RESTORED).unwrap(), with_token);
+        assert_eq!(volume.read(PROGRAM32).unwrap(), with_token);
+        let job = volume.read(PROGRAM32_JOB).unwrap();
+        assert_eq!(std::str::from_utf8(&job).unwrap().trim_end_matches(' '), PROGRAM32_JOB_PLIST);
+        eprintln!("the job file holds {} bytes", job.len());
+        assert_eq!(volume.read(RESTORED).unwrap(), restored);
         assert_eq!(disk.len(), before.len());
         if let Ok(out) = std::env::var("ORCHARD_TEST_RAMDISK32_OUT") {
             fs::write(out, &disk).unwrap();

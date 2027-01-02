@@ -21,6 +21,10 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
   (21 GB)", which was the empty partition the split had just made for it.
   Any other change to the storage between the split and the install is still
   said and asked about.
+- During a ramdisk resize an iPhone 4s, iPhone 5 or iPad 2 to 4 shows
+  Apple's logo with an empty bar, as the newer devices do, in place of a
+  black screen or log text: Apple's own restore program now stays in the
+  ramdisk and ours runs beside it. Not run on a device yet.
 - "Split storage" says what it means for the device: "keeps iPadOS, apps and
   data". The terminal and the window no longer say "make room".
 - The size of the split stays asked once the ramdisk has read the storage, in

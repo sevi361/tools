@@ -1,6 +1,9 @@
-/* The 32-bit ramdisk resize (A5 to A6X: HFS+ on LwVM). Experimental, not
- * offered to users yet. It takes restored_external's place in Apple's
- * restore ramdisk and is told what to do by the kernel's boot arguments:
+/* The 32-bit ramdisk resize (A5 to A6X: HFS+ on LwVM). It takes asr's
+ * place in Apple's restore ramdisk, started by the launchd job that takes
+ * the crash reporter's (crates/boards/src/boot_firmware.rs, PROGRAM32).
+ * Apple's restored_external stays and keeps the screen (its logo and bar)
+ * and USB, as beside the 64-bit program; this one writes nothing to the
+ * screen. It is told what to do by the kernel's boot arguments:
  *
  *   (nothing)             report only: every disk is opened for reading,
  *                         and Data is mounted read-only once, as a test
@@ -12,14 +15,16 @@
  *                         removed and Data grows over the space
  *   orchard-gate=0        change the table although the key store's state
  *                         speaks against it (see there)
+ *   orchard-usb=1         for a test: set USB up here too, as before
+ *                         restored_external was kept
  *
  * The shrink is the kernel's own (HFSIOC_RESIZE_VOLUME, what hfs_resize
  * calls). The table is changed through the GPT the LwVM driver shows at
  * /dev/rdisk0s1, the way gptfdisk does it under iOS: the driver writes the
  * real LwVM header itself.
  *
- * A 4s has no USB in this ramdisk, so the screen is the report: the program
- * never restarts the device, it stays up until Home and Power are held. A
+ * The computer reads the report over the cable (port 1082). The program
+ * never restarts the device by itself. A
  * shrink also tries to leave its lines in Data's
  * mobile/Media/orchard-resize.log (refused on the 4s, cause unknown).
  *
@@ -94,7 +99,13 @@ struct shared {
 static struct shared unshared, *sh = &unshared;
 #define kept (sh->kept)
 #define kept_bytes (sh->kept_bytes)
+/* Where the lines go besides the kept report: nowhere on the device (the
+ * screen is restored_external's), the terminal in the Mac test build. */
+#ifdef HOST_TEST
 static int screen = 1;
+#else
+static int screen = -1;
+#endif
 
 static void say(const char *format, ...)
 {
@@ -109,8 +120,10 @@ static void say(const char *format, ...)
 		n = sizeof line - 2;
 	line[n++] = '\n';
 	static const char prefix[] = "orchard: ";
-	write(screen, prefix, sizeof prefix - 1);
-	write(screen, line, n);
+	if (screen >= 0) {
+		write(screen, prefix, sizeof prefix - 1);
+		write(screen, line, n);
+	}
 	if (kept_bytes + n <= sizeof kept) {
 		memcpy(kept + kept_bytes, line, n);
 		kept_bytes += n;
@@ -1154,7 +1167,7 @@ static size_t operation_json(char *out, size_t room)
 #ifdef HOST_TEST
 #define SELF getenv("ORCHARD_TEST_SELF")
 #else
-#define SELF "/usr/local/bin/restored_external"
+#define SELF "/usr/sbin/asr"
 #endif
 static char token[65];
 
@@ -1339,7 +1352,10 @@ static void serve(int fd, int to)
 static void serve_computer(void)
 {
 	loopback_up();
-	usb_up();
+	/* USB is restored_external's, which runs beside us. */
+	const char *own_usb = argument("orchard-usb");
+	if (own_usb && own_usb[0] == '1')
+		usb_up();
 	int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 	struct sockaddr_in a;
@@ -1383,11 +1399,10 @@ static void leave(int ran)
 		serve(0, 1);
 	exit(ran ? 0 : 1);
 #else
-	/* Never restart by itself: the screen is the only report on a device
-	 * without USB here, and it has to stay until it is read. */
+	/* Never restart by itself: the computer asks for it, or Home and
+	 * Power are held. */
 	if (ran)
 		sync();
-	say("hold Home and Power to leave");
 	serve_computer();
 #endif
 }
@@ -1398,9 +1413,6 @@ int main(void)
 	if (memory != MAP_FAILED)
 		sh = memory;
 #ifndef HOST_TEST
-	int console = open("/dev/console", O_WRONLY);
-	if (console >= 0)
-		screen = console;
 	/* The flash driver publishes the disks after launchd has started us. */
 	for (int i = 0; i < 30 && access(DATA_BLOCK, F_OK); i++)
 		sleep(1);
