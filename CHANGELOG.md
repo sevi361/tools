@@ -13,6 +13,13 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- The install ends by itself when the started system doesn't say in time
+  (180 seconds) that it is ready: "Couldn't confirm that Omarchy A has
+  started. Check the screen of your iPhone.", with the sign-in, and the
+  command ends as done. On an iPhone 4s, whose first start took longer than
+  that, the terminal stayed at "Starting Omarchy A" until Ctrl-C, although
+  the system was installed and running. The wait for an iPhone 5 to start
+  iOS again after a failed write ends at its limit in the same way.
 - How long a step took is said in minutes and seconds from a minute on:
   "Installed Omarchy A in 19m 31s" instead of "in 1171 seconds".
 - After a split you approved, the install goes on into the room it made

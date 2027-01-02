@@ -553,16 +553,24 @@ impl<'a> Loop<'a> {
     /// The step of the flow as it is.
     fn step(&mut self) -> Step {
         self.local.seconds = self.clock.1.elapsed().as_secs_f32();
-        let mut step = view(&self.flow, self.program, &self.local);
-        if step.clock != self.clock.0 {
-            self.clock = (step.clock.clone(), Instant::now());
-            self.local.seconds = 0.;
-            if let Some(name) = &step.clock {
-                self.began.entry(name.clone()).or_insert_with(Instant::now);
-            }
-            step = view(&self.flow, self.program, &self.local);
+        let step = view(&self.flow, self.program, &self.local);
+        if step.clock == self.clock.0 {
+            return step;
         }
-        step
+        // Another step, with a clock of its own: as it is when it begins.
+        let begins = view(&self.flow, self.program, &Local { seconds: 0., ..self.local.clone() });
+        // A wait whose time ran out: what comes after it has no clock, and
+        // counted from nothing it would be the wait again, for good. Its
+        // time stays run out, whatever the wait was for.
+        if self.clock.0.is_some() && begins.clock == self.clock.0 {
+            return step;
+        }
+        self.clock = (step.clock.clone(), Instant::now());
+        self.local.seconds = 0.;
+        if let Some(name) = &step.clock {
+            self.began.entry(name.clone()).or_insert_with(Instant::now);
+        }
+        begins
     }
 
     /// What `step` says is said, and what it sends is sent.
