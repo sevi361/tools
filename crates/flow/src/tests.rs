@@ -7167,7 +7167,7 @@ fn room_made_in_this_run_is_agreed_as_made() {
     let resized = |flow: Flow| steps_in(app, flow, vec![Event::SetIpadosBytes(63_500_000_000), Event::Approve(true), Event::Continue, Event::SplitFinished { ok: true }]).0;
     let done = resized(settles(split_flow(fresh())));
     assert!(matches!(done.state, State::SplitDone { .. }));
-    assert_eq!(done.agreed.as_ref().map(|a| (&a.device, &a.agreed)), Some((&ipad6().id, &Agreed::Made { ipados_gb: 64 })));
+    assert_eq!(done.agreed.as_ref().map(|a| (&a.device, &a.agreed)), Some((&ipad6().id, &Agreed::Made { ipados_gb: 64, room: fresh().bytes().total - 63_500_000_000 })));
     // On to the install: the room as made is not asked again.
     let (flow, _) = steps_in(app, done.clone(), vec![Event::Continue, Event::Detached { id: ipad6().id }, dfu(ipad6())]);
     assert!(matches!(flow.state, State::CreateAccount { env: None, .. }) && flow.agreed.is_some(), "{:?}", flow.state);
@@ -7193,7 +7193,7 @@ fn room_made_in_this_run_is_agreed_as_made() {
     let _ = done;
     // A storage that was so already is the room as made, too.
     let (same, _) = steps_in(app, settles(split_flow(split_before())), vec![Event::SetIpadosBytes(64 * GB), Event::Approve(true), Event::Continue, Event::Continue, Event::SplitUnchanged, Event::SplitFinished { ok: true }]);
-    assert_eq!(same.agreed.as_ref().map(|a| &a.agreed), Some(&Agreed::Made { ipados_gb: 64 }));
+    assert_eq!(same.agreed.as_ref().map(|a| &a.agreed), Some(&Agreed::Made { ipados_gb: 64, room: split_before().bytes().total - 64 * GB }));
     // A split this run didn't confirm (found running), a run that only
     // makes room, and the window agree on nothing.
     let (reopened, _) = steps_in(app, settles(Flow::new()), vec![Event::Started, Event::SplitRunning { device: ipad6(), omarchy_gb: 32 }, Event::SplitFinished { ok: true }]);

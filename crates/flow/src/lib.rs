@@ -1693,6 +1693,11 @@ pub struct Flow {
     /// The size iPadOS is resized to, in bytes, where the split screen set
     /// it so ([`Event::SetIpadosBytes`]); None: whole GB (`omarchy_gb`).
     pub split_bytes: Option<u64>,
+    /// The room the split this run sent out makes after the device's own
+    /// system, in bytes: all the split's layout shares but the size the
+    /// own system is resized to. What the install then goes into
+    /// ([`agreed::Agreed::Made`]).
+    pub split_room: Option<u64>,
     /// The layout's system snapshot goes with the resize
     /// ([`Event::MarkSnapshot`]).
     pub snapshot_marked: bool,
@@ -2956,7 +2961,7 @@ impl Flow {
     }
 
     pub fn new() -> Flow {
-        Flow { told: 0, used_by: None, usbmuxd: None, usbmuxd_fix: None, lock_refused: None, ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, split_bytes: None, snapshot_marked: false, split_after_snapshot: None, split_unchanged: false, split_smallest: false, split_cancelling: false, confirming_a11: false, a11_confirmed: None, a11_waiting: false, storage: None, reading_storage: false, agreed: None, agreed_holds: false, approval: None, split_approval: None, erase_for: None, storage_changed: false, ramdisk_through_pongo: None, silent: None, touch_id_boards: None, storage_for: None, removing_snapshot: false, confirming_snapshot: false, confirming_restart: false, renaming_snapshot: false, snapshot_approved: false, snapshot_problem: None, install_problem: None, install_untouched: false, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, disk_install: false, storage_unreadable: None, dfu_spent: None, last_by_hand: false, storage_taken: None, open_held: None, restarting: None, system_ready: false, ssh_name: None, confirming_split: false, confirming_whole: false, whole_approved: false, whole_ipad: false, entry_started: false, picker: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), start_tool: String::new(), start_note: None, reconnect_tried: Vec::new(), held_back: false, held_long: false, held_over: false, linux_stayed: false, linux_restart_sent: false, quiet_failed: Vec::new(), away_long: false, others: Vec::new(), chosen: None, chosen_device: None, chosen_mode: String::new(), running: Vec::new(), beside: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None, runs: None, linux_password: None, linux_refusal: None, power_cord: false, hand: None, one_app: false, app: None, systems: Vec::new(), systems_problem: None, only_system: None, asks_system: false, system_chosen: false, channel: None, system: None, orchard_pinned: false, split_checks: false, split_check: None, continue_waiting: false, resume: None, continuing: None, space: Space::default(), release: None, left_for_dfu: None, after_system: None, after_system_for: None, disk_started: None, download_boards: Vec::new(), backup: None, answered: None }
+        Flow { told: 0, used_by: None, usbmuxd: None, usbmuxd_fix: None, lock_refused: None, ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_room: None, split_problem: None, split_bytes: None, snapshot_marked: false, split_after_snapshot: None, split_unchanged: false, split_smallest: false, split_cancelling: false, confirming_a11: false, a11_confirmed: None, a11_waiting: false, storage: None, reading_storage: false, agreed: None, agreed_holds: false, approval: None, split_approval: None, erase_for: None, storage_changed: false, ramdisk_through_pongo: None, silent: None, touch_id_boards: None, storage_for: None, removing_snapshot: false, confirming_snapshot: false, confirming_restart: false, renaming_snapshot: false, snapshot_approved: false, snapshot_problem: None, install_problem: None, install_untouched: false, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, disk_install: false, storage_unreadable: None, dfu_spent: None, last_by_hand: false, storage_taken: None, open_held: None, restarting: None, system_ready: false, ssh_name: None, confirming_split: false, confirming_whole: false, whole_approved: false, whole_ipad: false, entry_started: false, picker: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), start_tool: String::new(), start_note: None, reconnect_tried: Vec::new(), held_back: false, held_long: false, held_over: false, linux_stayed: false, linux_restart_sent: false, quiet_failed: Vec::new(), away_long: false, others: Vec::new(), chosen: None, chosen_device: None, chosen_mode: String::new(), running: Vec::new(), beside: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None, runs: None, linux_password: None, linux_refusal: None, power_cord: false, hand: None, one_app: false, app: None, systems: Vec::new(), systems_problem: None, only_system: None, asks_system: false, system_chosen: false, channel: None, system: None, orchard_pinned: false, split_checks: false, split_check: None, continue_waiting: false, resume: None, continuing: None, space: Space::default(), release: None, left_for_dfu: None, after_system: None, after_system_for: None, disk_started: None, download_boards: Vec::new(), backup: None, answered: None }
     }
 
     /// The asset the current step waits for, for "Getting your iPad ready…".
@@ -5393,8 +5398,9 @@ fn agreed_storage(app: App, mut flow: Flow, event: Event) -> Result<(Flow, Vec<E
         // system at the size it was resized to, nothing erased).
         Event::SplitFinished { ok: true } if flow.options.settles_storage && app == App::Installer && !flow.options.only_room => {
             if let (State::Splitting { device, omarchy_gb, .. }, Some(confirmed)) = (&flow.state, flow.split_approval.as_deref()) {
-                if let Some(total) = confirmed.layout.as_ref().filter(|_| confirmed.device == device.id).map(|l| l.total_gb) {
-                    flow.agreed = Some(Agreement { device: device.id.clone(), agreed: Agreed::Made { ipados_gb: total.saturating_sub(*omarchy_gb) } });
+                if let Some(layout) = confirmed.layout.as_ref().filter(|_| confirmed.device == device.id) {
+                    let room = flow.split_room.unwrap_or(u64::from(*omarchy_gb) * GB);
+                    flow.agreed = Some(Agreement { device: device.id.clone(), agreed: Agreed::Made { ipados_gb: layout.total_gb.saturating_sub(*omarchy_gb), room } });
                 }
             }
             Err((flow, event))
@@ -5449,6 +5455,13 @@ fn agreed_storage(app: App, mut flow: Flow, event: Event) -> Result<(Flow, Vec<E
                 }
                 // The place as it was shown, with what it erases: approved.
                 Agreed::As(_) if holds => {
+                    flow.erase_for = Some(Box::new((device.id.clone(), layout.clone())));
+                    flow.agreed_holds = true;
+                    flow.state = State::CreateAccount { device, account, env: None, erase_approved: true, slow: false };
+                }
+                // The room this run made, left as a partition: the split's
+                // approval was for the system going there.
+                Agreed::Made { .. } if holds && !layout.erased().is_empty() => {
                     flow.erase_for = Some(Box::new((device.id.clone(), layout.clone())));
                     flow.agreed_holds = true;
                     flow.state = State::CreateAccount { device, account, env: None, erase_approved: true, slow: false };
@@ -5700,6 +5713,14 @@ impl ApprovedBefore {
         let changes = effects.iter().any(|e| matches!(e, Effect::StartSplit { .. } | Effect::Resize { .. } | Effect::RemoveSnapshot { .. } | Effect::RenameSnapshot { .. }));
         if changes {
             let layout = self.fresh.clone().or_else(|| self.split.clone());
+            let room = effects.iter().find_map(|e| match e {
+                Effect::StartSplit { omarchy_gb } => Some(u64::from(*omarchy_gb) * GB),
+                Effect::Resize { ipados_bytes } => layout.as_ref().map(|layout| layout.bytes().total.saturating_sub(*ipados_bytes)),
+                _ => None,
+            });
+            if room.is_some() {
+                flow.split_room = room;
+            }
             flow.split_approval = Some(Box::new(agreed::SplitApproval { device, layout }));
         } else if effects.iter().any(|e| matches!(e, Effect::ContinueSplit { .. })) {
             flow.split_approval = Some(Box::new(agreed::SplitApproval { device, layout: None }));

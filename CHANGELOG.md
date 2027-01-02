@@ -13,6 +13,12 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- After a split you approved, the install goes on into the room it made
+  without asking again. On an iPhone 4s the install said "The storage has
+  changed since you approved this" and asked to approve erasing "Linux
+  (21 GB)", which was the empty partition the split had just made for it.
+  Any other change to the storage between the split and the install is still
+  said and asked about.
 - "Split storage" says what it means for the device: "keeps iPadOS, apps and
   data". The terminal and the window no longer say "make room".
 - The size of the split stays asked once the ramdisk has read the storage, in

@@ -852,3 +852,125 @@ fn a_device_that_left_its_helper_at_the_split_is_found_again() {
     let (flow, _) = steps(at_split(), back.into_iter().chain([Event::SplitChecked(SplitCheck::Unknown { helper: true }), Event::CompanionLost]).collect());
     assert!(matches!(flow.state, State::ChooseSplit { .. }), "{:?}", flow.state);
 }
+
+/// The storage of the iPhone 4s of 2027-01-02 as its ramdisk read it: iOS's
+/// Data (14.3 GB of the 29.2 GB it shares with what is behind it) and,
+/// where an older install was on it, that one's Linux and Boot.
+fn phone32_storage(installed: bool) -> Layout {
+    let exact = Exact { total: 29_232_013_312, ipados: 14_260_633_600, used: 2_719_772_672, floor: 3_355_443_200 };
+    let old = |name: &str, gb| Partition { name: name.into(), filesystem: "Linux".into(), gb };
+    Layout {
+        total_gb: 29,
+        ipados_gb: 14,
+        ipados_used_gb: 3,
+        ipados_floor_gb: 4,
+        exact: Some(exact),
+        snapshot: None,
+        outside: if installed { vec![old("Linux", 14), old("Boot", 1)] } else { Vec::new() },
+        outside_bytes: exact.total - exact.ipados,
+        goes: None,
+        stays: vec![],
+    }
+}
+
+/// The same storage as the install system read it after the split to 8 GB
+/// ("disk 32.0 GB (lwvm), partitions [2 Data iOS 8.0 GB, 3 Linux ours
+/// 21.2 GB, 1 System iOS 2.5 GB], outside iOS 21.5 GB"): iOS counts with
+/// its System, and the room is one Linux entry, of which the system gets
+/// all but the boot partition (512 MiB). `outside`: what is after iOS,
+/// the entry first.
+fn phone32_split(outside: Vec<(&str, u32)>) -> Layout {
+    let outside: Vec<Partition> = outside.into_iter().map(|(name, gb)| Partition { name: name.into(), filesystem: "unknown".into(), gb }).collect();
+    let entry = u64::from(outside[0].gb) * 1_000_000_000 + 200_000_000;
+    Layout {
+        total_gb: 32,
+        ipados_gb: 10,
+        ipados_used_gb: 0,
+        ipados_floor_gb: 0,
+        exact: None,
+        snapshot: None,
+        outside,
+        outside_bytes: 21_500_000_000,
+        goes: Some(Goes { bytes: entry - (512 << 20), replaces: Some(0), boot: None }),
+        stays: vec![],
+    }
+}
+
+/// The run of 2027-01-02 up to the install system's reading: the ramdisk
+/// started on `device` found in `mode`, the storage read, the own system
+/// resized to `ipados` bytes with what that erases approved, the device
+/// back in the mode the install starts from, and the install system started.
+fn split_then_install_system(device: &Device, mode: UsbMode, storage: Layout, ipados: u64) -> Flow {
+    let [install, _] = install_and_resize();
+    let flow = ramdisk_started(install, device, mode);
+    let gone = || Event::Detached { id: device.id.clone() };
+    let mut up = ramdisk_comes_up(device, SplitCheck::Unknown { helper: false });
+    up.retain(|event| !matches!(event, Event::IpadosReady { .. }));
+    up.insert(3, Event::IpadosReady { layout: storage.clone() });
+    let (flow, _) = steps(flow, up);
+    // The size, and Continue: once more where it names what it erases.
+    let (mut flow, mut effects) = steps(flow, vec![Event::SetIpadosBytes(ipados), Event::Approve(true), Event::Continue]);
+    if !storage.outside.is_empty() {
+        assert!(effects.is_empty() && flow.confirming_split, "{:?}", flow.state);
+        (flow, effects) = steps(flow, vec![Event::Continue]);
+    }
+    assert_eq!(effects, vec![Effect::Resize { ipados_bytes: ipados }]);
+    let (flow, _) = steps(flow, vec![Event::SplitFinished { ok: true }, Event::Continue, gone(), Event::Attached { device: device.clone(), mode }]);
+    assert!(matches!(flow.state, State::CreateAccount { env: None, .. }) && flow.agreed.is_some(), "{:?}", flow.state);
+    flow
+}
+
+/// The split this run was approved for and carried out is where the
+/// system goes: the install system's reading of exactly that is not asked
+/// about again, and nothing is said to have changed. On a disk without
+/// free space (LwVM) the split leaves its room as one Linux entry, which
+/// the install replaces, and iOS reads 2 GB larger there than it was
+/// resized to (its System counts too): the 4s was told "The storage has
+/// changed since you approved this" and asked to approve erasing
+/// "Linux (21 GB)", the room it had just approved.
+#[test]
+fn the_room_a_split_made_is_not_asked_about_again() {
+    let phone = phone32_ramdisk();
+    for installed in [true, false] {
+        let flow = split_then_install_system(&phone, UsbMode::PwnedDfu, phone32_storage(installed), 8_000_000_000);
+        assert_eq!(flow.agreed.as_ref().map(|a| &a.agreed), Some(&agreed::Agreed::Made { ipados_gb: 8, room: 21_232_013_312 }));
+        let read = phone32_split(vec![("Linux", 21)]);
+        let (flow, _) = steps(flow, vec![Event::EnvRead { device: phone.id.clone(), layout: read.clone() }]);
+        assert!(flow.agreed_holds && !flow.storage_changed, "old install {installed}: {:?}", flow.state);
+        // Its erasing is approved with the split, for that reading alone.
+        assert!(matches!(flow.state, State::CreateAccount { env: Some(_), erase_approved: true, .. }), "{:?}", flow.state);
+        assert!(flow.write_waiting || flow.approval.as_deref().and_then(|a| a.place.as_ref()) == Some(&read), "{:?}", flow.approval);
+    }
+    // A 64-bit iPad through the ramdisk: the room is free space there.
+    let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] };
+    let ipad = Device { routes: Routes { access: vec![ramdisk], ..ipad().routes }, ..ipad() };
+    let flow = split_then_install_system(&ipad, UsbMode::Dfu, super::tests::fresh(), 64_000_000_000);
+    let read = Layout { total_gb: 128, ipados_gb: 64, goes: Some(Goes { bytes: 64_000_000_000 - (512 << 20), replaces: None, boot: None }), outside: Vec::new(), outside_bytes: 64_000_000_000, exact: None, ..super::tests::fresh() };
+    let (flow, _) = steps(flow, vec![Event::EnvRead { device: ipad.id.clone(), layout: read }]);
+    assert!(flow.agreed_holds && !flow.storage_changed, "{:?}", flow.state);
+    assert!(matches!(flow.state, State::CreateAccount { env: Some(_), erase_approved: false, .. }), "{:?}", flow.state);
+}
+
+/// Any other storage than the split was to produce is said and asked
+/// about, with nothing of it approved: a partition beside the room, a
+/// Linux entry of another size than the room, the room kept with the
+/// system beside it, or something erased where the room is free space.
+#[test]
+fn another_storage_than_the_split_made_is_asked_about() {
+    let phone = phone32_ramdisk();
+    let flow = split_then_install_system(&phone, UsbMode::PwnedDfu, phone32_storage(true), 8_000_000_000);
+    let beside = Layout { goes: Some(Goes { bytes: 20_000_000_000, replaces: None, boot: None }), ..phone32_split(vec![("Linux", 21)]) };
+    let others = [
+        ("a partition nobody made appeared", phone32_split(vec![("Linux", 21), ("Data", 2)])),
+        ("a boot partition nobody made appeared", phone32_split(vec![("Linux", 21), ("Boot", 1)])),
+        ("the old install's entry, not the room", phone32_split(vec![("Linux", 14)])),
+        ("more than the room", phone32_split(vec![("Linux", 23)])),
+        ("the entry would stay", beside),
+    ];
+    for (what, read) in others {
+        let (asked, effects) = steps(flow.clone(), vec![Event::EnvRead { device: phone.id.clone(), layout: read }]);
+        assert!(!asked.agreed_holds && asked.storage_changed && asked.agreed.is_none(), "{what}: {:?}", asked.state);
+        assert!(!matches!(asked.state, State::CreateAccount { erase_approved: true, .. }), "{what}: {:?}", asked.state);
+        assert!(!effects.iter().any(|e| matches!(e, Effect::PrepareInstall | Effect::StartInstall(_))), "{what}: {effects:#?}");
+    }
+}
