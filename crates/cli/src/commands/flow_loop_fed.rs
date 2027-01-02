@@ -123,7 +123,7 @@ fn a_cancel_that_wasnt_taken_says_so() {
     let (ended, sent, took) = run_with(&program(Default::default()), fed);
     let Ended::Failed(e) = ended else { panic!("ended otherwise") };
     assert_eq!((e.code, e.message.as_str()), (Code::NoDevice, orchard_flow::SPLIT_CANCEL_LOST));
-    assert_eq!(e.hint.as_deref(), Some("run the install again to see how it ends"));
+    assert_eq!(e.hint.as_deref(), Some("run the install again to see the result"));
     assert!(took > Duration::from_secs(11), "{took:?}");
     assert_eq!(sent, vec![Event::CancelSplit, Event::Quit]);
 }

@@ -538,7 +538,7 @@ pub fn split_erase_dialog(layout: &Layout, approved: bool, connected: bool, stuc
 fn no_room(layout: &Layout, flow: &Flow, seconds: f32, cx: &mut Context<Installer>) -> Div {
     let free = layout.max_omarchy_gb();
     let minimum = flow.space.minimum_gb();
-    let mut subtitle = orchard_flow::for_device(&format!("{} needs at least {minimum} GB, and iPadOS can spare {free} GB right now.", sys())).to_owned();
+    let mut subtitle = orchard_flow::for_device(&format!("{} needs at least {minimum} GB, and iPadOS can free up {free} GB right now.", sys())).to_owned();
     if let Some(hint) = orchard_flow::no_room_hint(layout) {
         subtitle = format!("{subtitle} {hint}");
     }

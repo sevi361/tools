@@ -217,7 +217,7 @@ pub fn around(cx: &Cx, step: &mut Step) {
         step.notices.push(Said { key: "locked".into(), what: What::Warn(says("Unlock your iPad and tap **Trust**.")) });
     }
     if flow.storage_changed {
-        step.notices.push(Said { key: "storage changed".into(), what: What::Warn("The storage isn't as it was when you approved it. Nothing was erased yet.".into()) });
+        step.notices.push(Said { key: "storage changed".into(), what: What::Warn("The storage has changed since you approved this. Nothing was erased yet.".into()) });
     }
     // A start that got stuck: under the account's form it is the form's
     // own line; else it is said, and the live line waits with it.
@@ -280,11 +280,11 @@ pub fn around(cx: &Cx, step: &mut Step) {
         let notices = std::mem::take(&mut step.notices);
         let mut said = std::mem::take(&mut step.said);
         said.push(Said { key: format!("disk {path}"), what: What::Tell(path.clone()) });
-        let rows = vec![("Another file beside it".to_owned(), String::new()), ("Replace it".to_owned(), "erases what is in it".to_owned())];
+        let rows = vec![("Create another file".to_owned(), String::new()), ("Replace it".to_owned(), "erases the system in it".to_owned())];
         *step = match cx.local.disk_replace {
             // Replacing it erases a system: the word, as for any other.
             true => Step::new(StepId::DiskExists, "disk replace").ask(Ask::Erase { things: vec![REPLACED.to_owned()], notes: Vec::new(), above: None }),
-            false => Step::new(StepId::DiskExists, "disk exists").ask(Ask::Select { title: "This disk file is there already".into(), rows, on: 0 }),
+            false => Step::new(StepId::DiskExists, "disk exists").ask(Ask::Select { title: "This disk file already exists".into(), rows, on: 0 }),
         };
         (step.notices, step.said) = (notices, said);
     }

@@ -1309,7 +1309,7 @@ mod tests {
         // The indent of a line is its own; a mark's is after the mark.
         assert_eq!(hang_of(&[s("  Quit it if starting doesn't work", SUB)]), 2);
         assert_eq!(hang_of(&[s("  1  ", MUTED), s("Connect it", FG)]), 5);
-        assert_eq!(hang_of(&[s("A disk file is there already", TITLE)]), 0);
+        assert_eq!(hang_of(&[s("A disk file already exists", TITLE)]), 0);
         assert_eq!(hang_of(&[s("  I have a backup. Type ", FG), s("yes", BLUE)]), 2);
         // A word longer than the row: after a `/`, else where the row ends.
         assert_eq!(texts(&wrap_spans(&[s("  see https://example.org/a/long/path", FG)], 20, 2)), ["  see", "  https://", "  example.org/a/", "  long/path"]);

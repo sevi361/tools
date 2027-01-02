@@ -371,7 +371,7 @@ fn main() {
     }
     let s = Storage { total: number(0, 128), ios_now: number(1, 60), ios_used: number(2, 54), ios_minimum: number(3, 56), name: args.get(4).cloned().unwrap_or_else(|| "Debian".into()), after };
     if s.most() < LEAST {
-        eprintln!("iPadOS can spare {} GB; {} needs at least {LEAST}", s.most(), s.name);
+        eprintln!("iPadOS can free up {} GB; {} needs at least {LEAST}", s.most(), s.name);
         std::process::exit(1);
     }
     let Some(saved) = stty(&["-g"]) else {

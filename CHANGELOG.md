@@ -20,6 +20,10 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
   ramdisk was still running.
 - The phone's screen no longer fills with log text while the 32-bit ramdisk
   resize runs.
+- The installer, `orchard launch`, `orchard resize` and `orchard dfu enter`
+  say many things in plainer words: why Linux couldn't restart into recovery
+  mode, what each storage choice does, a wrong password, a disk file that
+  exists, a dropped connection and a cancelled resize.
 - `orchard resize --ramdisk` and the installer's ramdisk resize are offered on
   the iPhone 5, iPhone 5c and iPad 4 on iOS 10.3 and later too. They keep HFS+
   there (read from an iPhone 5 on iOS 10.3.4); the limit at iOS 10.2.1 came

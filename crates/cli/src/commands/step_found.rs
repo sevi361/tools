@@ -206,10 +206,10 @@ pub fn storage(cx: &Cx, rows: &[Choice<Storage>], key: String, confirms: bool) -
 fn words(cx: &Cx, row: Storage) -> (String, String) {
     let (os, name) = (cx.os(), cx.system());
     match row {
-        Storage::Split => ("Split storage".to_owned(), format!("{os} gives up space for {name}")),
-        Storage::Erase => (format!("Erase {os}"), "everything on it goes".to_owned()),
+        Storage::Split => ("Split storage".to_owned(), format!("makes room for {name}")),
+        Storage::Erase => (format!("Erase {os}"), "deletes all apps and data".to_owned()),
         Storage::DiskFile => (super::prompts::DISK_FILE.to_owned(), cx.says("iPadOS stays as it is")),
-        Storage::Skip => (SKIP.to_owned(), "if it was set up before".to_owned()),
+        Storage::Skip => (SKIP.to_owned(), "if storage is already split".to_owned()),
     }
 }
 
@@ -260,7 +260,7 @@ pub fn erase_notes(cx: &Cx) -> Vec<String> {
     let (os, word) = (cx.os(), cx.word());
     let mut notes = vec![
         format!("**Back up your {word} first.** To get {os} back, restore it with Finder or Apple Devices."),
-        format!("From then on your {word} only starts with a computer: orchard launch."),
+        format!("After that, your {word} needs a computer to start: orchard launch."),
     ];
     if cx.flow.touch_id_calibrated() {
         notes.push(format!("Touch ID in Linux needs this {word}'s **FSCl.bin**. Save it from {os} first: only restoring {os} brings it back."));
@@ -322,13 +322,13 @@ fn route(cx: &Cx, device: &Device, runs: bool, choices: &[Helper], view: &FoundV
         if helper == Helper::Ramdisk {
             return Step::fails(Error::new(Code::Unsupported, format!("the ramdisk doesn't start on the {}", short(device))));
         }
-        let said = format!("{} doesn't work on this {} with its {}, so another way is taken.", route_name(helper), cx.word(), cx.os());
+        let said = format!("{} doesn't work on this {} with {}. Using another method instead.", route_name(helper), cx.word(), cx.os());
         if let Some(first) = choices.first().filter(|_| answers.yes || choices.len() == 1) {
             return take(*first, Some(said));
         }
     }
     let Some(first) = choices.first() else {
-        return Step::fails(Error::new(Code::Unsupported, format!("nothing resizes this {} with the {} it runs", device.name, cx.os())));
+        return Step::fails(Error::new(Code::Unsupported, format!("this {} can't be resized while it runs {}", device.name, cx.os())));
     };
     if choices.len() == 1 || answers.yes {
         return take(*first, None);

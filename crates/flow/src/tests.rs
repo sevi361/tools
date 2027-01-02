@@ -835,7 +835,7 @@ fn split_needs_approval_and_clamps_the_size() {
     let (s, e) = update(App::Installer, s, Event::Continue);
     assert!(e.is_empty(), "not approved yet");
     let (s, _) = update(App::Installer, s, Event::SetOmarchySize(500));
-    assert!(matches!(s, State::ChooseSplit { omarchy_gb: 86, .. }), "clamped to what iPadOS can spare");
+    assert!(matches!(s, State::ChooseSplit { omarchy_gb: 86, .. }), "clamped to what iPadOS can free up");
     let (s, e) = run(App::Installer, s, vec![Event::Approve(true), Event::Continue]);
     assert_eq!(kind(App::Installer, &s), ScreenKind::Splitting);
     assert_eq!(e, vec![Effect::StartSplit { omarchy_gb: 86 }]);
@@ -1943,7 +1943,7 @@ fn a_device_other_work_holds_is_waited_for_not_unplugged() {
     assert!(flow.refusing());
     let said = flow.in_use().unwrap();
     assert_eq!(said.title, "This device is in use");
-    assert_eq!(said.hint, "orchard load is working on it. This goes on when it has finished.");
+    assert_eq!(said.hint, "orchard load is working on it. This continues when it's done.");
     // Who holds it is not always known.
     assert!(with(vec![held("")]).in_use().unwrap().hint.starts_with("Another Orchard program is working on it."));
     assert_eq!(with(vec![held("a"), held("b")]).in_use().unwrap().title, "These devices are in use");
@@ -5341,9 +5341,9 @@ fn a_linux_that_refuses_or_is_not_asked_leaves_the_round_to_the_buttons() {
     // It refuses this computer altogether (no key signs in, sudo says no
     // whatever the password, the restart doesn't go): the buttons do it.
     for (refusal, text) in [
-        (LinuxRefusal::SignIn, "This computer can't sign in to Debian, so the buttons restart it."),
-        (LinuxRefusal::NotAllowed, "Debian doesn't let this computer restart it, so the buttons do."),
-        (LinuxRefusal::Restart, "Debian couldn't restart into recovery, so the buttons do it."),
+        (LinuxRefusal::SignIn, "This computer can't sign in to Debian. Use the buttons instead."),
+        (LinuxRefusal::NotAllowed, "Debian didn't allow the restart. Use the buttons instead."),
+        (LinuxRefusal::Restart, "Debian couldn't restart into recovery mode. Use the buttons instead."),
     ] {
         let (flow, e) = steps_in(app, from_linux(), vec![Event::LinuxNeedsPassword { user: None }, Event::LinuxRefused(refusal, "tablet is not in the sudoers file".into())]);
         assert!(e.is_empty());
@@ -5512,7 +5512,7 @@ fn a_size_that_no_longer_fits_is_asked_again() {
     let (flow, e) = step(App::Installer, flow, Event::IpadosReady { layout: still });
     assert!(e.is_empty(), "{e:?}");
     assert!(matches!(flow.state, State::ChooseSplit { approved: false, .. }));
-    assert_eq!(flow.split_problem.as_deref(), Some("iPadOS needs 24.5 GB without its snapshot too: choose its size again."));
+    assert_eq!(flow.split_problem.as_deref(), Some("iPadOS needs 24.5 GB even without its snapshot. Choose a different size."));
     assert!(flow.split_after_snapshot.is_none() && flow.split_bytes.is_none());
     // The next mark is a new try.
     let (flow, _) = step(App::Installer, flow, Event::SetIpadosBytes(30 * GB));
@@ -7588,7 +7588,7 @@ fn nothing_is_resized_or_erased_by_a_split_that_was_not_confirmed() {
                             Effect::Resize { ipados_bytes } => *ipados_bytes,
                             Effect::StartSplit { omarchy_gb } => {
                                 in_gb += 1;
-                                assert!(*omarchy_gb <= layout.max_omarchy_gb(), "{}", told("more than iPadOS can spare"));
+                                assert!(*omarchy_gb <= layout.max_omarchy_gb(), "{}", told("more than iPadOS can free up"));
                                 total.saturating_sub(u64::from(*omarchy_gb) * GB)
                             }
                             _ => unreachable!(),

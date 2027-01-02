@@ -25,11 +25,11 @@ pub fn step(cx: &Cx) -> Step {
             };
             let mut at = Step::new(StepId::Wait, "installing").live(live);
             if *link == Link::Lost {
-                at = at.notice("link lost", cx.says("The connection to your iPad dropped. Plug the cable back in, it goes on where it was."));
+                at = at.notice("link lost", cx.says("The connection to your iPad dropped. Plug the cable back in to continue."));
             }
             at.clock = Some("installing".into());
             at.guard = Some(Guard {
-                warns: format!("Press Ctrl-C again to stop: {name} is then only partly installed"),
+                warns: format!("Press Ctrl-C again to stop: {name} will only be partly installed"),
                 send: Vec::new(),
                 now: None,
                 fails: Some(Error::new(Code::Refused, format!("{name} is only partly installed")).hint("Run the install again.")),
@@ -102,7 +102,7 @@ fn installed(cx: &Cx, device: &orchard_flow::Device, name: &str) -> Step {
     let mut close = Close::default();
     match (listens, flow.system_ready) {
         (true, true) => close.says = format!("{name} is running."),
-        (true, false) => close.warns = Some(format!("{name} hasn't said yet that it is up. Look at the screen of your {}.", cx.word())),
+        (true, false) => close.warns = Some(format!("Couldn't confirm that {name} has started. Check the screen of your {}.", cx.word())),
         _ => {}
     }
     // (USB debugging has no sign-in to name: adb finds the device itself.)

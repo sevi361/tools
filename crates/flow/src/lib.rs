@@ -478,7 +478,7 @@ pub fn no_room_text(env: Option<&Layout>, space: &Space, name: &str, lwvm: bool)
         }
         None => (
             "Your iPad's storage isn't split yet".to_owned(),
-            format!("{name} goes into storage split off from iPadOS. Run again and split the storage first (choose it, or --split)."),
+            format!("{name} needs its own storage. Run this again and choose Split storage, or use --split."),
         ),
     }
 }
@@ -508,9 +508,9 @@ pub fn snapshot_title(layout: &Layout) -> String {
 /// The snapshot box's text (both apps).
 pub fn snapshot_body(layout: &Layout, offer: SnapshotOffer) -> String {
     match offer {
-        SnapshotOffer::Remove => for_device("iPadOS doesn't run from it, so the installer can remove it now, without a restart.").to_owned(),
+        SnapshotOffer::Remove => for_device("iPadOS isn't using it, so the installer can remove it now without a restart.").to_owned(),
         SnapshotOffer::RestartAndRemove => {
-            for_device("iPadOS runs from it, so it can't be removed while iPadOS is running. The installer can restart your iPad without it, then remove it.").to_owned()
+            for_device("iPadOS is using it. To remove it, the installer has to restart your iPad first.").to_owned()
         }
         // The engine's own reason (there is always one for a kept snapshot).
         SnapshotOffer::Kept => layout.snapshot.as_ref().and_then(|s| s.reason.as_deref()).map(str::trim).unwrap_or_default().to_owned(),
@@ -2100,7 +2100,7 @@ pub struct LinuxPassword {
 }
 
 /// What the password question says when the system didn't take it.
-pub const NOT_THE_PASSWORD: &str = "That's not the password";
+pub const NOT_THE_PASSWORD: &str = "Wrong password";
 
 /// Why this computer can't restart a running Linux of ours into recovery
 /// mode, so that the buttons do it.
@@ -2118,9 +2118,9 @@ pub enum LinuxRefusal {
 /// calls itself ("Debian").
 pub fn linux_refusal_text(refusal: LinuxRefusal, name: &str) -> String {
     match refusal {
-        LinuxRefusal::SignIn => format!("This computer can't sign in to {name}, so the buttons restart it."),
-        LinuxRefusal::NotAllowed => format!("{name} doesn't let this computer restart it, so the buttons do."),
-        LinuxRefusal::Restart => format!("{name} couldn't restart into recovery, so the buttons do it."),
+        LinuxRefusal::SignIn => format!("This computer can't sign in to {name}. Use the buttons instead."),
+        LinuxRefusal::NotAllowed => format!("{name} didn't allow the restart. Use the buttons instead."),
+        LinuxRefusal::Restart => format!("{name} couldn't restart into recovery mode. Use the buttons instead."),
     }
 }
 
@@ -2389,7 +2389,7 @@ impl Flow {
         };
         Some(InUse {
             title: if one { "This device is in use" } else { "These devices are in use" },
-            hint: format!("{who} is working on {}. This goes on when it has finished.", if one { "it" } else { "them" }),
+            hint: format!("{who} is working on {}. This continues when it's done.", if one { "it" } else { "them" }),
         })
     }
 
@@ -3080,7 +3080,7 @@ pub enum Stuck {
 /// [`Event::CancelSplit`]): the runtime's words for it, in every program.
 pub const SPLIT_CANCELLED: &str = "the resize was cancelled: iPadOS is as it was, and your iPad restarts";
 /// The resize couldn't be cancelled: no ramdisk of this computer's was found.
-pub const SPLIT_CANCEL_LOST: &str = "your iPad wasn't found to cancel the resize: it goes on by itself";
+pub const SPLIT_CANCEL_LOST: &str = "your iPad isn't connected, so the resize couldn't be cancelled and continues";
 
 /// What to do where [`Flow::start_lost`] holds.
 pub const START_LOST: &str = "Your iPad is taking longer than usual. Unplug the cable at the iPad, wait 5 seconds, plug it back in.";
@@ -5915,7 +5915,7 @@ impl SplitBefore {
                     let bytes = if flow.split_smallest && least.abs_diff(bytes) <= GB { least } else { bytes };
                     flow.split_smallest = false;
                     if bytes < least {
-                        flow.split_problem = Some(for_model(device.model, &format!("iPadOS needs {} GB without its snapshot too: choose its size again.", in_gb(least))));
+                        flow.split_problem = Some(for_model(device.model, &format!("iPadOS needs {} GB even without its snapshot. Choose a different size.", in_gb(least))));
                     } else if self.named_outside.as_ref() == Some(&layout.outside) && split_fits(&layout, bytes, false, &flow.options, &flow.space) {
                         let omarchy_gb = ((layout.bytes().total + 50_000_000).saturating_sub(bytes) / GB) as u32;
                         flow.state = State::Splitting { device, omarchy_gb, link: Link::Up, reopened: false, progress: None };

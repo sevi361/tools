@@ -51,7 +51,7 @@ pub fn step(cx: &Cx) -> Step {
         },
         State::KdfuPassword { problem, .. } => {
             if cx.local.passwords >= PASSWORDS {
-                return Step::fails(Error::new(Code::NeedsInput, "iOS turned the root password down").hint("Give it with --ios-password-file FILE, or add Orchard's key to root's authorized_keys."));
+                return Step::fails(Error::new(Code::NeedsInput, "iOS didn't accept the root password").hint("Give it with --ios-password-file FILE, or add Orchard's key to root's authorized_keys."));
             }
             // Asked anew when the last one was refused, not while one is on its way.
             let step = Step::new(StepId::KdfuPassword, format!("kdfu password {problem:?}")).ask(Ask::Line { title: "Root password of iOS".into(), secret: true, problem: None, stays: false, busy: false });
@@ -197,7 +197,7 @@ fn round(cx: &Cx) -> Step {
     // A start that didn't work: once more, or not.
     if failed && !cx.local.retried {
         let title = didnt;
-        let rows = vec![("Try again".to_owned(), "DFU mode once more".to_owned()), ("Leave".to_owned(), String::new())];
+        let rows = vec![("Try again".to_owned(), "enter DFU mode again".to_owned()), ("Leave".to_owned(), String::new())];
         return Step::new(StepId::StartFailed, "start failed").ask(Ask::Select { title, rows, on: 0 });
     }
     let buttons = Options { skip_recovery: true, ..flow.options.clone() };
@@ -361,7 +361,7 @@ mod tests {
         flow.state = State::DfuAgain { device: device(), why: Again::Retry, seen: Some(UsbMode::Normal), recovery: None, again: false, awaits_start: true, by_hand: false, started: false };
         flow.start_problem = Some("it restarted normally instead".into());
         let step = view(&flow, &program(App::Installer), &Local::default());
-        assert!(matches!(&step.ask, Ask::Select { title, rows, .. } if title == "Starting your iPad didn't work" && rows[0] == ("Try again".into(), "DFU mode once more".into())), "{step:?}");
+        assert!(matches!(&step.ask, Ask::Select { title, rows, .. } if title == "Starting your iPad didn't work" && rows[0] == ("Try again".into(), "enter DFU mode again".into())), "{step:?}");
         let cx = Cx { flow: &flow, program: &program(App::Installer), local: &Local::default() };
         let tried = act(&cx, &step, Answer::Row(0)).local.expect("remembered");
         // Back in iPadOS: which way is asked, not the buttons taken unasked.
@@ -451,6 +451,6 @@ mod tests {
         flow.runs = Some("Debian".into());
         flow.linux_password = Some(orchard_flow::LinuxPassword { user: Some("tablet".into()), problem: Some(orchard_flow::NOT_THE_PASSWORD.into()), ..Default::default() });
         let step = view(&flow, &program(App::Installer), &Local::default());
-        assert_eq!(step.ask, Ask::Line { title: "Password for tablet on Debian".into(), secret: true, problem: Some("That's not the password".into()), stays: true, busy: false });
+        assert_eq!(step.ask, Ask::Line { title: "Password for tablet on Debian".into(), secret: true, problem: Some("Wrong password".into()), stays: true, busy: false });
     }
 }

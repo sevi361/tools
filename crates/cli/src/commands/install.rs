@@ -444,7 +444,7 @@ fn found_stop(out: &mut Out, device: &orchard_flow::Device, mode: UsbMode, view:
             dfu_block(
                 out,
                 orchard_flow::for_device("Put your iPad in DFU mode"),
-                Some("Linux can't enter DFU mode by itself; the buttons do the restart."),
+                Some("Linux can't enter DFU mode by itself. Use the buttons instead."),
                 device.sequence,
                 Some(&device.name),
                 wait,
@@ -2356,7 +2356,7 @@ impl Shared {
             dfu_block(
                 out,
                 orchard_flow::for_device("Put your iPad in DFU mode"),
-                Some("Linux can't enter DFU mode by itself; the buttons do the restart."),
+                Some("Linux can't enter DFU mode by itself. Use the buttons instead."),
                 device.sequence,
                 Some(&device.name),
                 wait,
@@ -3139,8 +3139,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     };
                     match cancelled {
                         Ok(true) => out.muted(orchard_flow::for_device("The resize was cancelled. iPadOS is as it was; your iPad restarts.")),
-                        Ok(false) => out.fail(orchard_flow::for_device("Your iPad wasn't found to cancel the resize: it goes on by itself")),
-                        Err(e) => out.fail(format!("{}: {e}", orchard_flow::for_device("The resize couldn't be cancelled and goes on on your iPad"))),
+                        Ok(false) => out.fail(orchard_flow::for_device("Your iPad isn't connected, so the resize couldn't be cancelled and continues")),
+                        Err(e) => out.fail(format!("{}: {e}", orchard_flow::for_device("The resize couldn't be cancelled and continues on your iPad"))),
                     }
                 }
                 // Leaves a temporary iPadOS by restarting the iPad, as the window does.
@@ -3179,7 +3179,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             disk_asked = true;
             out.term.live(None);
             out.term.blank();
-            out.heading("A disk file is there already", None);
+            out.heading("A disk file already exists", None);
             out.term.line(vec![s(format!("  {path}"), BLUE)]);
             out.sub("Replacing it erases what is on it. Another one goes beside it.");
             let q = vec![s("  ", FG), s("1", BLUE), s(" another disk  ", MUTED), s("2", BLUE), s(" replace it  ", MUTED), s("[1] ", MUTED)];
@@ -3193,7 +3193,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                 }
                 None => {
                     out.event(json!({"event": "needs", "action": "input", "flag": "--replace or --another"}));
-                    out.fail(format!("{path} is there already: run again with --replace (erases it) or --another"));
+                    out.fail(format!("{path} already exists: run again with --replace (erases it) or --another"));
                     send(Event::Quit);
                     std::thread::sleep(Duration::from_secs(1));
                     return finish(&mut out, Exit::NeedsInput, "needs-input", "--replace or --another");
@@ -3444,7 +3444,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                             out.term.blank();
                             out.heading("Next, make room", None);
                             let rows = vec![
-                                vec![s(format!("{:<24}", "Split storage"), FG), s(orchard_flow::for_device(&format!("iPadOS gives up space for {name}")), MUTED)],
+                                vec![s(format!("{:<24}", "Split storage"), FG), s(format!("makes room for {name}"), MUTED)],
                                 vec![s(format!("{:<24}", "Use existing partitions"), FG), s(orchard_flow::for_device("if this iPad was set up before"), MUTED)],
                             ];
                             match out.term.pick(&rows, 0, "↑ ↓ choose · Enter go on · Esc leave") {
@@ -3594,7 +3594,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     // split (T.16): asked in the run, never by a flag.
                     let whole = flow.whole_ipad_offered() && out.term.tty;
                     if max < min {
-                        out.fail(orchard_flow::for_device(&format!("{name} needs at least {min} GB, and iPadOS can spare {max} GB right now")).to_owned());
+                        out.fail(orchard_flow::for_device(&format!("{name} needs at least {min} GB, and iPadOS can free up {max} GB right now")).to_owned());
                         match orchard_flow::no_room_hint(layout) {
                             Some(hint) => out.para(&hint),
                             // A kept snapshot: its title (the note above said
@@ -3675,7 +3675,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                         }
                         // No: the size again, or with --split nothing to ask again.
                         if args.split.flatten().is_some() {
-                            out.fail(format!("Nothing was changed. {name} recommends {recommended} GB; iPadOS can spare {max} GB right now."));
+                            out.fail(format!("Nothing was changed. {name} recommends {recommended} GB; iPadOS can free up {max} GB right now."));
                             send(Event::Quit);
                             std::thread::sleep(Duration::from_secs(1));
                             return finish(&mut out, Exit::NeedsInput, "needs-input", "below recommended");
@@ -6084,7 +6084,7 @@ channels = [{ name = "stable" }]
             ["  Quit it if starting your iPad doesn't work: it can keep the installer from", "  starting it."]
         );
         // A notice: its next rows start under its words, after the mark.
-        let notice = vec![s("! ", YELLOW), s("The storage is being resized. Ctrl-C again within 5 seconds quits; the resize goes on on your iPad either way.", YELLOW)];
+        let notice = vec![s("! ", YELLOW), s("The storage is being resized. Ctrl-C again within 5 seconds quits; the resize continues on your iPad either way.", YELLOW)];
         let rows = shown(&[notice], Some(59));
         assert!(rows[0].starts_with("! The storage") && rows[1..].iter().all(|row| row.starts_with("  ") && !row.starts_with("   ")), "{rows:?}");
         // A numbered step: under its words, after the number.
@@ -6364,14 +6364,14 @@ channels = [{ name = "stable" }]
         assert_eq!(row(Some(39)), ["  2  Hold Home and Power together", "     ~10 s"]);
     }
 
-    /// "❯ Split storage           iPadOS gives up space for Debian": the
+    /// "❯ Split storage           makes room for Debian": the
     /// second column under the first where the row doesn't fit; the mark
     /// stays on the row's first line.
     #[test]
     fn a_choice_of_two_columns_fits_the_terminal() {
         use super::super::term::pick_rows;
         let rows = [
-            vec![s(format!("{:<24}", "Split storage"), FG), s("iPadOS gives up space for Debian", MUTED)],
+            vec![s(format!("{:<24}", "Split storage"), FG), s("makes room for Debian", MUTED)],
             vec![s(format!("{:<24}", "Use existing partitions"), FG), s("if this iPad was set up before", MUTED)],
         ];
         for room in ROOMS {
@@ -6387,7 +6387,7 @@ channels = [{ name = "stable" }]
                 if let Some(room) = room {
                     assert!(marked.iter().all(|row| text_width(row) <= room), "{room}: {marked:?}");
                 }
-                let one = room.is_none_or(|room| room >= if i == 0 { 60 } else { 58 });
+                let one = room.is_none_or(|room| room >= if i == 0 { 49 } else { 58 });
                 assert_eq!(marked.len() == 1, one, "{room:?}: {marked:?}");
             }
         }
@@ -6466,7 +6466,7 @@ channels = [{ name = "stable" }]
             out.para("Nothing was lost. Once the installer's app runs again, the split continues at 63 GB for Debian, as you approved.");
             out.muted(format!("Install tools published with {}", published_said("https://github.com/OrchardLinux/orchard/releases/download/dev-20261216.0416")));
             out.ok_note("The storage is split", "iPadOS 65 GB · Debian 63 GB");
-            out.fail("Debian needs at least 8 GB, and iPadOS can spare 3 GB right now");
+            out.fail("Debian needs at least 8 GB, and iPadOS can free up 3 GB right now");
             out.term.live_restart(vec![s("Starting Apple's restore system on your iPad", FG), s("  a few minutes", MUTED)]);
             out.term.live(None);
         };

@@ -262,7 +262,7 @@ fn replacing_a_disk_file_takes_the_word() {
     flow.disk_exists = Some("/tmp/omarchy-a.img".into());
     let local = Local::default();
     let asked = view(&flow, &program, &local);
-    assert!(matches!(&asked.ask, Ask::Select { title, .. } if title == "This disk file is there already"), "{asked:?}");
+    assert!(matches!(&asked.ask, Ask::Select { title, .. } if title == "This disk file already exists"), "{asked:?}");
     // "Another file beside it" needs nothing more.
     assert_eq!(act(&flow, &program, &local, &asked, Answer::Row(0)).clash, Some(Clash::Another));
     // "Replace it": nothing is answered yet.

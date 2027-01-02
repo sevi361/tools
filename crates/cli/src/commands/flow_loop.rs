@@ -764,7 +764,7 @@ impl<'a> Loop<'a> {
                 }
                 1 | 2 => {}
                 // The third: stopped under the running system.
-                _ => return Ended::Failed(Error::new(Code::Refused, format!("{name} lost its disk while it ran"))),
+                _ => return Ended::Failed(Error::new(Code::Refused, format!("{name} lost the connection to its disk"))),
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -1442,7 +1442,7 @@ mod tests {
             [
                 "│  ○ Split storage             not available",
                 "│  ○ Erase iOS                 not available",
-                "│  ○ Use existing partitions   if it was set up before",
+                "│  ○ Use existing partitions   if storage is already split",
                 "│  ● Install from host disk    iOS stays as it is",
             ]
         );
