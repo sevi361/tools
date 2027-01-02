@@ -717,3 +717,138 @@ fn a_32_bit_phone_in_pwned_dfu_mode_is_split_from_there() {
     assert!(matches!(flow.state, State::EnteringKdfu { why: Again::Install, .. }), "{:?}", flow.state);
     assert!(effects.contains(&Effect::EnterKdfu { id: phone().id, password: None }), "{effects:#?}");
 }
+
+/// The ramdisk route's device, found in `mode`, with the route chosen as
+/// the terminal chooses it, its files there, and "Split storage" answered:
+/// the flow as it waits for the ramdisk.
+fn ramdisk_started(options: Options, device: &Device, mode: UsbMode) -> Flow {
+    // (From DFU mode it is the way on; from pwned DFU mode, "Split storage".)
+    let go = if mode == UsbMode::Dfu { Event::Continue } else { Event::MakeRoom };
+    let flow = Flow { options, release: Some(release()), ..Flow::new() };
+    let chosen = Options { helper: Some(Helper::Ramdisk), ..flow.options.clone() };
+    let events = vec![
+        Event::Attached { device: device.clone(), mode },
+        Event::AssetReady(Asset::Palera1n),
+        Event::AssetReady(Asset::Ramdisk),
+        Event::SetOptions(chosen),
+        Event::OptionsDone,
+        go,
+    ];
+    let (flow, effects) = steps(flow, events);
+    assert!(effects.contains(&Effect::BootIpadosWithOverlay(device.id.clone())), "{effects:#?}");
+    assert!(matches!(flow.state, State::WaitingForIpados { .. }), "{:?}", flow.state);
+    flow
+}
+
+/// What USB and the ramdisk said in the run of 2027-01-02 (an iPhone 4s in
+/// pwned DFU mode, `orchard install`, "Split storage"): gone as the iBSS
+/// starts, the iBEC in recovery mode, gone again, the ramdisk's program
+/// with the storage, and then USB's sighting of the ramdisk, which lists
+/// like the device running iOS. `check`: what the split check of that
+/// sighting says, which finds no helper where it looks.
+fn ramdisk_comes_up(device: &Device, check: SplitCheck) -> Vec<Event> {
+    let gone = || Event::Detached { id: device.id.clone() };
+    vec![
+        gone(),
+        Event::Attached { device: device.clone(), mode: UsbMode::Recovery },
+        gone(),
+        Event::IpadosReady { layout: super::tests::fresh() },
+        Event::Attached { device: device.clone(), mode: UsbMode::Normal },
+        Event::SplitChecked(check),
+    ]
+}
+
+/// The 4s of that run: the ramdisk is its only way in, DFU mode doesn't say
+/// which iOS is on it.
+fn phone32_ramdisk() -> Device {
+    let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] };
+    Device { os: OsVersion::Unknown, routes: Routes { access: vec![ramdisk], ..phone32().routes }, ..phone32() }
+}
+
+/// The terminal's install, and `orchard resize --ramdisk`.
+fn install_and_resize() -> [Options; 2] {
+    let install = Options { reconnects: true, picks_device: true, quiet_fetches: true, ..terminal() };
+    let resize = Options {
+        helper: Some(Helper::Ramdisk),
+        only_room: true,
+        wait_for_start: true,
+        restart_linux: true,
+        asks_linux_password: true,
+        asks_passcode_history: true,
+        leaves_recovery: true,
+        reconnects: true,
+        picks_device: true,
+        quiet_fetches: true,
+        ..Options::default()
+    };
+    [install, resize]
+}
+
+const NO_HELPER: [SplitCheck; 2] = [SplitCheck::Unknown { helper: false }, SplitCheck::Clear { helper: false }];
+
+/// The size of the split stays asked while the ramdisk that read the
+/// storage answers: USB showing it (it lists like the device running iOS,
+/// after its program answered) and a split check that finds no helper on
+/// it take nothing away. The question ended by itself 0.1 s after that
+/// sighting ("Storage: left"), back at "Where to install".
+#[test]
+fn the_storage_question_stays_when_usb_shows_the_ramdisk_that_answered() {
+    for options in install_and_resize() {
+        for check in NO_HELPER {
+            // The 32-bit phone from pwned DFU mode, and a 64-bit iPad from DFU mode.
+            let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] };
+            let ipad = Device { routes: Routes { access: vec![ramdisk], ..ipad().routes }, ..ipad() };
+            for (device, mode) in [(phone32_ramdisk(), UsbMode::PwnedDfu), (ipad, UsbMode::Dfu)] {
+                let flow = ramdisk_started(options.clone(), &device, mode);
+                let (flow, effects) = steps(flow, ramdisk_comes_up(&device, check.clone()));
+                assert!(matches!(flow.state, State::ChooseSplit { .. }), "{} {check:?}: {:?}", device.board, flow.state);
+                assert!(effects.is_empty(), "{effects:#?}");
+            }
+        }
+    }
+}
+
+/// With the ramdisk running and its storage read, the split goes on in it:
+/// nothing asks for pwned DFU mode again. "Split storage", answered a
+/// second time in that run, did ("Put your iPhone in pwned DFU mode with
+/// your board", the phone answering in the ramdisk all the while).
+#[test]
+fn a_running_ramdisk_is_split_and_never_sent_to_pwned_dfu_mode_again() {
+    for options in install_and_resize() {
+        let phone = phone32_ramdisk();
+        let flow = ramdisk_started(options, &phone, UsbMode::PwnedDfu);
+        let (mut flow, _) = steps(flow, ramdisk_comes_up(&phone, SplitCheck::Unknown { helper: false }));
+        // What the terminal sent for "Split storage" then.
+        for event in [Event::MakeRoom, Event::Continue] {
+            let (next, effects) = steps(flow, vec![event]);
+            assert!(!matches!(next.state, State::WaitPwned { .. } | State::EnteringKdfu { .. } | State::DfuAgain { .. }), "{:?}", next.state);
+            assert!(effects.is_empty(), "{effects:#?}");
+            flow = next;
+        }
+        let (flow, effects) = steps(flow, vec![Event::Approve(true), Event::Continue]);
+        assert!(matches!(flow.state, State::Splitting { .. }), "{:?}", flow.state);
+        assert!(effects.iter().any(|e| matches!(e, Effect::StartSplit { .. } | Effect::Resize { .. })), "{effects:#?}");
+    }
+}
+
+/// A device that left its helper at the split screen (restarted into its
+/// own system) is found again, whichever is said first: that the helper
+/// stopped answering, or that none was found on the device.
+#[test]
+fn a_device_that_left_its_helper_at_the_split_is_found_again() {
+    let [install, _] = install_and_resize();
+    let phone = phone32_ramdisk();
+    let at_split = || steps(ramdisk_started(install.clone(), &phone, UsbMode::PwnedDfu), ramdisk_comes_up(&phone, SplitCheck::Unknown { helper: false })).0;
+    let back = [Event::Detached { id: phone.id.clone() }, Event::Attached { device: phone.clone(), mode: UsbMode::Normal }];
+    for check in NO_HELPER {
+        let lost_first = [Event::CompanionLost].into_iter().chain(back.clone()).chain([Event::SplitChecked(check.clone())]);
+        let (flow, _) = steps(at_split(), lost_first.collect());
+        assert!(matches!(flow.state, State::Found { mode: UsbMode::Normal, .. }), "{check:?}: {:?}", flow.state);
+        let lost_last = back.clone().into_iter().chain([Event::SplitChecked(check.clone()), Event::CompanionLost]);
+        let (flow, _) = steps(at_split(), lost_last.collect());
+        assert!(matches!(flow.state, State::Found { mode: UsbMode::Normal, .. }), "{check:?}: {:?}", flow.state);
+    }
+    // A helper that was found is left alone, answering or not.
+    let (flow, _) = steps(at_split(), back.into_iter().chain([Event::SplitChecked(SplitCheck::Unknown { helper: true }), Event::CompanionLost]).collect());
+    assert!(matches!(flow.state, State::ChooseSplit { .. }), "{:?}", flow.state);
+}

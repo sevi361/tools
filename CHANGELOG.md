@@ -13,6 +13,13 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- The size of the split stays asked once the ramdisk has read the storage, in
+  the install and in `orchard resize`. On an iPhone 4s the question ended by
+  itself a moment after it appeared and the install was back at "Where to
+  install"; "Split storage" then asked for pwned DFU mode again while the
+  ramdisk was still running.
+- The phone's screen no longer fills with log text while the 32-bit ramdisk
+  resize runs.
 - `orchard resize --ramdisk` and the installer's ramdisk resize are offered on
   the iPhone 5, iPhone 5c and iPad 4 on iOS 10.3 and later too. They keep HFS+
   there (read from an iPhone 5 on iOS 10.3.4); the limit at iOS 10.2.1 came

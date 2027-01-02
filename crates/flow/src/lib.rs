@@ -4928,6 +4928,7 @@ fn step_arms(app: App, flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
         }
         Event::CompanionLost => {
             flow.companion = false;
+            helper_gone(&mut flow);
             return (flow, out);
         }
         Event::CompanionBack => {
@@ -6232,7 +6233,7 @@ fn split_checked(app: App, mut flow: Flow, check: SplitCheck) -> (Flow, Vec<Effe
                 // Back in iPadOS without the helper ("Restart your iPad, then try
                 // again", or the split screen's iPad restarted): from Found again,
                 // which gets a helper going.
-                State::ChooseSplit { .. } if !helper => flow.state = State::Found { device, mode: UsbMode::Normal, confirm_skip: false, restart: false },
+                State::ChooseSplit { .. } if !helper => helper_gone(&mut flow),
                 // Nothing to resume after all (the split ended): from Found again.
                 State::Splitting { .. } | State::SplitInterrupted { .. } | State::SplitStopped { .. } if read && !helper => {
                     flow.resume = None;
@@ -6244,6 +6245,20 @@ fn split_checked(app: App, mut flow: Flow, check: SplitCheck) -> (Flow, Vec<Effe
         SplitCheck::Locked => {}
     }
     (flow, out)
+}
+
+/// The split screen's device was seen anew and no helper was found on it:
+/// back to Found, which gets a helper going. Never while the helper that
+/// read the storage still answers the flow itself ([`Flow::companion`]):
+/// that one was looked for where it doesn't listen. (Apple's restore
+/// ramdisk lists like a device running iOS and comes up on USB once its
+/// program answers already; no split check reaches that program.) Once it
+/// stops answering, the check of this sighting counts.
+fn helper_gone(flow: &mut Flow) {
+    let none_found = matches!(flow.split_check, Some(SplitCheck::Clear { helper: false } | SplitCheck::Unknown { helper: false }));
+    if let (State::ChooseSplit { device, .. }, true, false) = (&flow.state, none_found, flow.companion) {
+        flow.state = State::Found { device: device.clone(), mode: UsbMode::Normal, confirm_skip: false, restart: false };
+    }
 }
 
 /// The devices on USB besides the flow's changed ([`Event::Others`],

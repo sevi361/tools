@@ -724,10 +724,12 @@ enum Restore32From<'a> {
 
 /// What Apple's restore kernel is told on a 32-bit board: its root is the
 /// ramdisk, and a program that Apple didn't sign runs. The string every
-/// run on the iPhone 4s had (iOS 8.4.1's restore kernel). Never `nand-enable-reformat`, which Apple's own restore
+/// run on the iPhone 4s had, less `-v`: without it the screen keeps Apple's
+/// logo instead of the kernel's log text (not run on a device without it
+/// yet). Never `nand-enable-reformat`, which Apple's own restore
 /// arguments carry and which lets the flash driver erase and reformat the
 /// storage.
-const RESTORE_BOOTARGS: &str = "rd=md0 -v wdt=-1 amfi=0xff amfi_get_out_of_my_way=1 cs_enforcement_disable=1 pio-error=0 debug=0x14";
+const RESTORE_BOOTARGS: &str = "rd=md0 wdt=-1 amfi=0xff amfi_get_out_of_my_way=1 cs_enforcement_disable=1 pio-error=0 debug=0x14";
 
 /// [`start_arm`] with Apple's restore ramdisk, device tree and restore
 /// kernel in place of m1n1, in the order a restore sends them. The kernel's
