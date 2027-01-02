@@ -208,11 +208,13 @@ pub fn numbered(steps: &[String], room: usize) -> Vec<String> {
     rows
 }
 
-/// "104 seconds": how long a step took, never rounded to minutes.
+/// "41 seconds", "19m 31s": how long a step took, to the second; from a
+/// minute on in minutes and seconds.
 pub fn spoken(time: Duration) -> String {
     match time.as_secs().max(1) {
         1 => "1 second".to_owned(),
-        secs => format!("{secs} seconds"),
+        secs if secs < 60 => format!("{secs} seconds"),
+        secs => format!("{}m {}s", secs / 60, secs % 60),
     }
 }
 
@@ -1653,8 +1655,8 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
-    fn a_time_is_said_in_seconds() {
-        for (secs, said) in [(0, "1 second"), (41, "41 seconds"), (90, "90 seconds"), (104, "104 seconds"), (600, "600 seconds")] {
+    fn a_time_is_said_to_the_second() {
+        for (secs, said) in [(0, "1 second"), (41, "41 seconds"), (59, "59 seconds"), (60, "1m 0s"), (90, "1m 30s"), (104, "1m 44s"), (1171, "19m 31s")] {
             assert_eq!(spoken(Duration::from_secs(secs)), said);
         }
     }

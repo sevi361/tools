@@ -13,6 +13,8 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- How long a step took is said in minutes and seconds from a minute on:
+  "Installed Omarchy A in 19m 31s" instead of "in 1171 seconds".
 - After a split you approved, the install goes on into the room it made
   without asking again. On an iPhone 4s the install said "The storage has
   changed since you approved this" and asked to approve erasing "Linux
