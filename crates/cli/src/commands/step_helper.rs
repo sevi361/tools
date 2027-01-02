@@ -27,7 +27,7 @@ pub fn step(cx: &Cx) -> Step {
             };
             match problem {
                 Some(why) => step = step.notice(&format!("sign in {why}"), why.clone()),
-                None => step = step.says("sign in", What::Tell(cx.says("Your iPad takes the app only signed with an Apple ID. Your sign-in goes only to Apple. With a free Apple ID it lasts 7 days."))),
+                None => step = step.says("sign in", What::Tell(cx.says("The app has to be signed with an Apple ID. Your sign-in is only sent to Apple. With a free Apple ID, the app works for 7 days."))),
             }
             step
         }

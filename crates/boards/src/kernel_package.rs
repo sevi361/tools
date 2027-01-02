@@ -11,7 +11,7 @@
 //! yet) the device installs the layer's files, and its kernel stops updating.
 use orchard_cache::http::Http;
 use orchard_cache::source::Source;
-use orchard_cache::{Code, Error, Result};
+use orchard_cache::{Code, Context, Error, Result};
 use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
@@ -96,6 +96,32 @@ fn get_published(url: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// A repository's list of its packages. Every repository [`tag`] names has one, so one that
+/// is not there is a fault of the repository, never "no package": a system installed then
+/// would own no kernel package and get no kernel updates. Asked again a few seconds later
+/// first: a publish replaces the file.
+fn list(url: &str) -> Result<Vec<u8>> {
+    listed(url, || get(url), Duration::from_secs(5))
+}
+
+fn listed(url: &str, mut ask: impl FnMut() -> Result<Vec<u8>>, wait: Duration) -> Result<Vec<u8>> {
+    let missing = |answer: &Result<Vec<u8>>| matches!(answer, Err(e) if e.code == Code::NotFound);
+    let mut answer = ask();
+    for _ in 0..2 {
+        if missing(&answer) {
+            std::thread::sleep(wait);
+            answer = ask();
+        }
+    }
+    match answer {
+        answer if missing(&answer) => {
+            Err(Error::new(Code::NotFound, format!("the list of Orchard's kernel packages is missing on the server ({url})"))
+                .hint("Try again later. Without it, the installed system would get no kernel updates."))
+        }
+        answer => answer.context("the list of Orchard's kernel packages"),
+    }
+}
+
 /// {file, version, sha256, bytes} of release `release`'s `name` in a
 /// repository's kernels.json, where every release kernel package stays.
 pub fn kept(kernels: &[u8], name: &str, release: &str) -> Result<Option<(String, String, String, u64)>> {
@@ -156,19 +182,17 @@ fn tag(base: &str, architecture: &str) -> Option<(&'static str, &'static str)> {
 /// The kernel package for a layer's platform on the dev channel (`dev`) or
 /// the releases', for a root of `base` (`pacman`, `apk`, `dpkg`, `rpm`); `release` asks for
 /// one release's (`0.3.25`), which the repository may no longer carry.
-/// `None` when none is published; a repository that can't be reached is an
-/// error like any other asset's, never `None`.
+/// `None` when its repository lists none; a repository that can't be reached, or has no
+/// list, is an error like any other asset's, never `None`.
 pub fn resolve(base: &str, layer_gz: &[u8], dev: bool, release: Option<&str>) -> Result<Option<Package>> {
     let (platform, architecture) = layer_platform(layer_gz)?;
     let name = name(&platform, dev);
     let Some((tag, files)) = tag(base, &architecture) else { return Ok(None) };
     let found = if base == "pacman" {
-        let Some(db) = get_published(&format!("{REPOSITORY}/{tag}/orchard.db"))? else { return Ok(None) };
-        pacman_entry(&db, &name)?
+        pacman_entry(&list(&format!("{REPOSITORY}/{tag}/orchard.db"))?, &name)?
     } else {
         // apk, dpkg and rpm: the publish's built.json.
-        let Some(built) = get_published(&format!("{REPOSITORY}/{tag}/built.json"))? else { return Ok(None) };
-        built_entry(&built, &name)?
+        built_entry(&list(&format!("{REPOSITORY}/{tag}/built.json"))?, &name)?
     };
     let found = match (found, release) {
         // One release's: the newest if it is that one, else the one the
@@ -188,6 +212,32 @@ pub fn resolve(base: &str, layer_gz: &[u8], dev: bool, release: Option<&str>) ->
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_missing_list_is_an_error_and_not_no_package() {
+        let not_there = || Err(Error::new(Code::NotFound, "HTTP 404"));
+        let mut asked = 0;
+        let mut ask = |answers: &[Option<&[u8]>]| {
+            asked = 0;
+            listed(
+                "https://example/orchard.db",
+                || {
+                    asked += 1;
+                    answers[asked - 1].map_or_else(not_there, |data| Ok(data.to_vec()))
+                },
+                Duration::ZERO,
+            )
+        };
+        let missing = ask(&[None, None, None]).unwrap_err();
+        assert_eq!(missing.code, Code::NotFound);
+        assert!(missing.message.contains("missing on the server (https://example/orchard.db)"), "{}", missing.message);
+        assert!(missing.hint.unwrap().contains("no kernel updates"));
+        // Replaced by a publish just then: there again.
+        assert_eq!(ask(&[None, Some(b"db")]).unwrap(), b"db");
+        assert_eq!(ask(&[Some(b"db")]).unwrap(), b"db");
+        // Any other failure keeps its own kind, and is not asked again here.
+        assert_eq!(listed("u", || Err(Error::new(Code::Timeout, "slow")), Duration::ZERO).unwrap_err().code, Code::Timeout);
+    }
 
     #[test]
     fn the_channel_names_the_package() {

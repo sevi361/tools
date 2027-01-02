@@ -33,9 +33,14 @@ fn ipad() -> Device {
     // one does; =password: iOS wants its root password first.
     let mut device = device;
     if arm && std::env::var_os("ORCHARD_DEMO_KDFU").is_some() {
-        device.routes = Routes { kdfu: true, boot: vec![Start::Ibss], access: Vec::new() };
+        device.routes = Routes { kdfu: true, from_dfu: from_dfu(), boot: vec![Start::Ibss], access: Vec::new() };
     }
     Device { board: board.into(), name: name.into(), model, sequence, arm, ..device }
+}
+
+/// ORCHARD_DEMO_FROM_DFU=1: the 32-bit phones start from DFU mode too.
+fn from_dfu() -> bool {
+    std::env::var_os("ORCHARD_DEMO_FROM_DFU").is_some()
 }
 
 /// The second device of ORCHARD_DEMO_SECOND was picked.
@@ -53,7 +58,7 @@ fn phone() -> Device {
         sequence: Sequence::HomePower,
         support: Support::Supported,
         os: OsVersion::Unknown,
-        routes: Routes { kdfu: true, boot: vec![Start::Ibss], access: Vec::new() },
+        routes: Routes { kdfu: true, from_dfu: from_dfu(), boot: vec![Start::Ibss], access: Vec::new() },
         arm: true,
         a11: false,
         passcode: None,
@@ -154,20 +159,13 @@ fn ipad6() -> Device {
             ],
             boot: vec![Start::Ibss, Start::Palera1n, Start::Checkra1n],
             kdfu: false,
+            from_dfu: false,
         },
     }
 }
 
 /// Why the start of `ORCHARD_DEMO_START=dfu` fails.
 const FAILS_IN_DFU: &str = "the boot ROM did not run gaster's patch after the USB reset";
-
-thread_local! {
-    /// The demo's device has the ramdisk route too, as routes.toml has it
-    /// (taken only by name): for a program that recommends it
-    /// (`Options::recommend_named`), whose route question shows it. The
-    /// run's own (its thread's): another run in the process has its own.
-    static RAMDISK_ROUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 
 /// The cases of the terminal's `install --demo`, by name: each is a set of
 /// the script's switches (the `ORCHARD_DEMO_*` variables it reads), set
@@ -314,8 +312,9 @@ fn seen(mode: UsbMode) -> Device {
     let own = if arm() { Version(10, 3, 4) } else { Version(16, 5, 0) };
     let os = if mode == UsbMode::Normal { OsVersion::Exact(own) } else { OsVersion::Unknown };
     let mut device = Device { os, ..ipad() };
-    if RAMDISK_ROUTE.with(|route| route.get()) && !device.routes.access.is_empty() {
-        device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
+    // The ramdisk route, first, as routes.toml has it.
+    if !device.routes.access.is_empty() {
+        device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
     }
     device
 }
@@ -574,7 +573,7 @@ fn interrupted(before: u64, target: u64, total: u64) -> Vec<(f32, Event)> {
     let mut script: Vec<(f32, Event)> = (0..=10u64)
         .map(|i| {
             let measured = before - (before - at) * i / 10;
-            (0.1 * i as f32, Event::SplitProgress(orchard_flow::SplitProgress { before_bytes: before, target_bytes: target, measured_bytes: measured, step_target_bytes: None, confirmed_at: None, started_at: None }))
+            (0.1 * i as f32, Event::SplitProgress(orchard_flow::SplitProgress { before_bytes: before, target_bytes: target, measured_bytes: measured, step_target_bytes: None, step_from_bytes: None, confirmed_at: None, started_at: None, step_started_at: None }))
         })
         .collect();
     let record = orchard_flow::SplitRecord { running: true, interrupted: false, approved_apfs_bytes: target, splittable_bytes: total, apfs_bytes: at, step: Some((2, 10, before, at)), restarts: 0, route: None };
@@ -647,7 +646,6 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
     let mut flow = Flow { one_app, only_system: system, asks_system: asks_system && !one_app, channel, download_boards: download_boards(firetv()), ramdisk_through_pongo: through_pongo, touch_id_boards: Some(vec!["j71b".to_owned()]), ..Flow::new() };
     // The Options as the run was started with, as the driver hands them on.
     flow.options = given.clone();
-    RAMDISK_ROUTE.with(|route| route.set(given.recommend_named));
     // A program that asks for each step (the command line): its demo says
     // what a published release says (the space it needs, its version, that
     // it reports when it is up), which the window's demo never did.
@@ -691,7 +689,7 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
         // Two devices: USB lists both from the start, the phone says which
         // one it is at once, the iPad three seconds later.
         PHONE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
-        let other = |name: &str, mode: &str| orchard_flow::Other { name: name.into(), mode: mode.into(), held_by: None };
+        let other = |name: &str, mode: &str| orchard_flow::Other { name: name.into(), mode: mode.into(), held_by: None, at: mode.into(), id: (mode == "linux").then(|| phone().id) };
         due.push((at(wait - 0.1), Event::Others(vec![other("iPad", "ipados"), other("iPhone 4s", "linux")])));
         due.push((at(wait), Event::Attached { device: phone(), mode: UsbMode::Installed }));
         due.push((at(wait), Event::RunsOn { device: phone().id, name: Some("Omarchy A".into()) }));
@@ -765,6 +763,7 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
         if !on_steps && matches!(next.state, orchard_flow::State::DownloadSteps { .. }) {
             due.push((at(7.), Event::Attached { device: stick(), mode: UsbMode::PwnedDfu }));
         }
+        let fetches = effects.iter().any(|effect| matches!(effect, Effect::Fetch(_)));
         for effect in effects {
             observer.effect(&effect);
             match effect {
@@ -898,7 +897,7 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
                         RESIZED.store(ipados_bytes, std::sync::atomic::Ordering::Relaxed);
                         for i in 0..=50u64 {
                             let measured = if before > ipados_bytes { before - (before - ipados_bytes) * i / 50 } else { ipados_bytes };
-                            let progress = orchard_flow::SplitProgress { before_bytes: before, target_bytes: ipados_bytes, measured_bytes: measured, step_target_bytes: None, confirmed_at: None, started_at: None };
+                            let progress = orchard_flow::SplitProgress { before_bytes: before, target_bytes: ipados_bytes, measured_bytes: measured, step_target_bytes: None, step_from_bytes: None, confirmed_at: None, started_at: None, step_started_at: None };
                             due.push((at(0.1 * i as f32), Event::SplitProgress(progress)));
                         }
                         due.push((at(5.2), Event::SplitFinished { ok: true }));
@@ -920,7 +919,7 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
                     RESIZED.store(apfs_bytes, std::sync::atomic::Ordering::Relaxed);
                     for i in 0..=30u64 {
                         let measured = from - from.saturating_sub(apfs_bytes) * i / 30;
-                        let progress = orchard_flow::SplitProgress { before_bytes: from, target_bytes: apfs_bytes, measured_bytes: measured, step_target_bytes: None, confirmed_at: None, started_at: None };
+                        let progress = orchard_flow::SplitProgress { before_bytes: from, target_bytes: apfs_bytes, measured_bytes: measured, step_target_bytes: None, step_from_bytes: None, confirmed_at: None, started_at: None, step_started_at: None };
                         due.push((at(0.1 * i as f32), Event::SplitProgress(progress)));
                     }
                     due.push((at(3.2), Event::SplitFinished { ok: true }));
@@ -968,8 +967,10 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
                             target_bytes: target,
                             measured_bytes: measured,
                             step_target_bytes: Some(step.max(target)),
+                            step_from_bytes: None,
                             confirmed_at: Some(now + ran.saturating_sub(4)),
                             started_at: Some(now),
+                            step_started_at: Some(now + ran),
                         };
                         if before > target && std::env::var("ORCHARD_DEMO_SPLIT").as_deref() == Ok("held") {
                             let measured = before - (before - target) * 31 / 80;
@@ -1165,6 +1166,11 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
             due.push((at(4.), Event::Detached { id: ipad().id }));
             due.push((at(8.), attached(UsbMode::Normal)));
         }
+        // ORCHARD_DEMO_SLOW=SECONDS: each step that fetches takes that long
+        // before the program hears of it, as on a slow computer or line.
+        if let Some(slow) = std::env::var("ORCHARD_DEMO_SLOW").ok().and_then(|s| s.parse().ok()).filter(|_| fetches) {
+            std::thread::sleep(Duration::from_secs_f32(slow));
+        }
         observer.changed(&next);
         next
     };
@@ -1240,11 +1246,11 @@ mod terminal_tests {
     #[test]
     fn an_interrupted_resize_is_continued_at_the_size_approved() {
         const GB: u64 = 1_000_000_000;
-        let options = Options { wait_for_start: false, recommend_named: true, only_room: true, ..Options::default() };
+        let options = Options { wait_for_start: false, only_room: true, ..Options::default() };
         let id = ipad().id;
         let layout = ipados_layout();
         let mut device = seen(UsbMode::Dfu);
-        device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
+        device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
         let mut flow = Flow { options, ..Flow::new() };
         let mut effects = Vec::new();
         let feed = |flow: Flow, events: Vec<Event>, effects: &mut Vec<Effect>| {
@@ -1351,7 +1357,7 @@ mod terminal_tests {
     #[test]
     fn the_terminals_resize_by_the_ramdisk_route_plays_to_its_end() {
         const GB: u64 = 1_000_000_000;
-        let given = Options { wait_for_start: true, recommend_named: true, settles_storage: true, leaves_recovery: true, ..Options::default() };
+        let given = Options { wait_for_start: true, settles_storage: true, leaves_recovery: true, ..Options::default() };
         let (events, input) = std::sync::mpsc::channel();
         let (told, heard) = std::sync::mpsc::channel();
         let back = events.clone();

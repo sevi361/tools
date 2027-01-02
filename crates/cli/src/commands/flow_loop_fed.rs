@@ -25,9 +25,39 @@ fn program(ends: flow_view::EndsAt) -> Program {
 
 /// How the run ended, what it sent, and how long it took.
 fn run_with(program: &Program, fed: Fed) -> (Ended, Vec<Event>, Duration) {
+    let (ui, _written, input) = asked();
+    run_on(&ui, input, program, fed)
+}
+
+/// A loop as a command makes it, on flows given by hand.
+fn loop_of<'a>(ui: &'a Ui, program: &'a Program, events: Sender<Event>, flows: &'a Receiver<Flow>) -> Loop<'a> {
+    Loop {
+        ui,
+        program,
+        events,
+        flows,
+        quit: Arc::new(AtomicBool::new(program.ends != flow_view::EndsAt::Room)),
+        flow: Flow::new(),
+        local: Local::default(),
+        said: HashSet::new(),
+        noticed: HashSet::new(),
+        sent: None,
+        clock: (None, Instant::now()),
+        began: HashMap::new(),
+        waits: None,
+        wait: None,
+        warned: false,
+        ending: None,
+        clash: None,
+        since: (String::new(), Instant::now()),
+        answers: 0,
+    }
+}
+
+/// [`run_with`] on a terminal of the test's own, whose keys are `fed`'s.
+fn run_on(ui: &Ui, input: Input, program: &Program, fed: Fed) -> (Ended, Vec<Event>, Duration) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     PRESSES.store(0, Ordering::SeqCst);
-    let (ui, _written, input): (Ui, _, Input) = asked();
     let (events, sent) = std::sync::mpsc::channel();
     let (tx, rx) = std::sync::mpsc::channel();
     let (over, ended) = std::sync::mpsc::channel::<()>();
@@ -56,27 +86,7 @@ fn run_with(program: &Program, fed: Fed) -> (Ended, Vec<Event>, Duration) {
             let _ = ended.recv_timeout(Duration::from_secs(30));
         }
     });
-    let mut run = Loop {
-        ui: &ui,
-        program,
-        events,
-        flows: &rx,
-        quit: Arc::new(AtomicBool::new(program.ends != flow_view::EndsAt::Room)),
-        flow: Flow::new(),
-        local: Local::default(),
-        said: HashSet::new(),
-        noticed: HashSet::new(),
-        sent: None,
-        clock: (None, Instant::now()),
-        began: HashMap::new(),
-        waits: None,
-        wait: None,
-        warned: false,
-        ending: None,
-        clash: None,
-        since: (String::new(), Instant::now()),
-        answered: None,
-    };
+    let mut run = loop_of(ui, program, events, &rx);
     let since = Instant::now();
     let ended = run.run();
     let took = since.elapsed();
@@ -94,6 +104,68 @@ fn started() -> Flow {
     flow.system_chosen = true;
     flow.release = Some(orchard_flow::ReleaseInfo { name: "Omarchy A".into(), ..Default::default() });
     flow
+}
+
+/// The installed system was started and never says it is ready (a first
+/// start that takes longer than the installer listens): the wait ends when
+/// its time is up, and the run with it, done. It says the start couldn't be
+/// confirmed and how to sign in.
+#[test]
+fn a_started_system_that_never_says_ready_ends_the_run_when_the_wait_is_over() {
+    let device = orchard_runtime::demo::the_ipad();
+    let mut flow = started();
+    flow.release = Some(orchard_flow::ReleaseInfo { name: "Omarchy A".into(), ready: true, ..Default::default() });
+    flow.answered = Some((device.clone(), orchard_flow::Account { username: "tablet".into(), ssh: true, ..Default::default() }));
+    flow.state = State::Starting { device, title: "Omarchy A".into() };
+    let listens = Program { ready: 1, ..program(Default::default()) };
+    let (ui, written, input) = asked();
+    let (ended, _, took) = run_on(&ui, input, &listens, Fed { flows: vec![(0., flow)], ..Default::default() });
+    assert!(matches!(ended, Ended::Done), "the run didn't end by itself");
+    assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(10), "{took:?}");
+    let shown = written.shows().join("\n");
+    assert!(shown.contains("Couldn't confirm that Omarchy A has started."), "{shown}");
+    assert!(shown.contains("ssh tablet@"), "{shown}");
+}
+
+/// Every wait with a limit ends at it and stays ended, whatever it waits
+/// for: the started system's "ready", and an iPhone 5 on its way back into
+/// iOS after a write that failed.
+#[test]
+fn every_wait_with_a_limit_ends_at_it() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (ui, _written, _input) = asked();
+    let (events, _sent) = std::sync::mpsc::channel();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut starts = started();
+    starts.release = Some(orchard_flow::ReleaseInfo { name: "Omarchy A".into(), ready: true, ..Default::default() });
+    starts.state = State::Starting { device: orchard_runtime::demo::the_ipad(), title: "Omarchy A".into() };
+    let mut phone = orchard_runtime::demo::the_ipad();
+    phone.board = "n42".into();
+    let mut failed = started();
+    failed.install_problem = Some("the write stopped at 41%".into());
+    failed.state = State::InstallFailed { device: phone };
+    let listens = Program { ready: 90, ..program(Default::default()) };
+    for (flow, clock, limit) in [(starts.clone(), "system starts", 90), (failed, "back in ios", 300)] {
+        let mut run = loop_of(&ui, &listens, events.clone(), &rx);
+        run.flow = flow;
+        let waits = run.step();
+        assert_eq!((waits.clock.as_deref(), waits.end.is_some()), (Some(clock), false));
+        // Its time is up: the end, and it stays the end.
+        run.clock.1 = Instant::now().checked_sub(Duration::from_secs(limit + 1)).expect("a clock that old");
+        for _ in 0..3 {
+            let step = run.step();
+            assert!(step.end.is_some(), "{clock}: {step:?}");
+        }
+    }
+    // The system says it is ready after all, before the end is taken: said.
+    let mut run = loop_of(&ui, &listens, events, &rx);
+    run.flow = starts;
+    run.step();
+    run.clock.1 = Instant::now().checked_sub(Duration::from_secs(91)).expect("a clock that old");
+    assert!(run.step().end.is_some());
+    run.flow.system_ready = true;
+    let Some(End::Done(close)) = run.step().end else { panic!("no end") };
+    assert_eq!(close.says, "Omarchy A is running.");
 }
 
 /// The ramdisk's resize under way.
@@ -123,7 +195,7 @@ fn a_cancel_that_wasnt_taken_says_so() {
     let (ended, sent, took) = run_with(&program(Default::default()), fed);
     let Ended::Failed(e) = ended else { panic!("ended otherwise") };
     assert_eq!((e.code, e.message.as_str()), (Code::NoDevice, orchard_flow::SPLIT_CANCEL_LOST));
-    assert_eq!(e.hint.as_deref(), Some("run the install again to see how it ends"));
+    assert_eq!(e.hint.as_deref(), Some("run the install again to see the result"));
     assert!(took > Duration::from_secs(11), "{took:?}");
     assert_eq!(sent, vec![Event::CancelSplit, Event::Quit]);
 }
@@ -224,7 +296,7 @@ fn a_demo_never_leaves_the_flow() {
         let (ui, _written, _input) = asked();
         let (events, sent) = std::sync::mpsc::channel();
         let (_tx, rx) = std::sync::mpsc::channel();
-        let mut the = Loop { ui: &ui, program: &demo, events, flows: &rx, quit: Arc::new(AtomicBool::new(true)), flow: Flow::new(), local: Local::default(), said: HashSet::new(), noticed: HashSet::new(), sent: None, clock: (None, Instant::now()), began: HashMap::new(), waits: None, wait: None, warned: false, ending: None, clash: None, since: (String::new(), Instant::now()), answered: None };
+        let mut the = Loop { ui: &ui, program: &demo, events, flows: &rx, quit: Arc::new(AtomicBool::new(true)), flow: Flow::new(), local: Local::default(), said: HashSet::new(), noticed: HashSet::new(), sent: None, clock: (None, Instant::now()), began: HashMap::new(), waits: None, wait: None, warned: false, ending: None, clash: None, since: (String::new(), Instant::now()), answers: 0 };
         let ended = the.end(End::Route(Helper::Palera1n));
         (ended, sent.try_iter().collect::<Vec<_>>())
     };

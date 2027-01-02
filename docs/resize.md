@@ -9,7 +9,8 @@ make room after it, or larger again. In a terminal it asks for everything it
 needs, one question at a time: the device where several are connected, the
 access method where several fit, and the size.
 
-On A7 to A10X devices with iOS 12 or later the recommended method is the
+On A7 to A10X devices with iOS 12 or later, and on every A5 to A6X device,
+the recommended method is the
 [ramdisk](#without-starting-ios-ramdisk): the computer does the resize
 from Apple's restore system, and no app is put on the device.
 
@@ -49,8 +50,9 @@ command looks at the connected device (running iOS, or in DFU or recovery
 mode) and offers the routes that fit it, the installer's own choice first;
 Enter takes that one, and without a terminal it is taken without asking.
 That choice is the [ramdisk route](#without-starting-ios-ramdisk) on A7 to
-A10X with iOS 12 or later, Dopamine on the A11 where it takes the iOS
-version, and otherwise the first route of the table that fits.
+A10X with iOS 12 or later and on every A5 to A6X device, Dopamine on
+the A11 where it takes the iOS version, and otherwise the first route of the
+table that fits.
 
 A device that is **jailbroken already** needs none of them, and no computer:
 its package manager installs Resize APFS ([Already jailbroken](#already-jailbroken)).
@@ -144,7 +146,7 @@ iOS 12 to 14 gets the package that installs into the system
 (`iphoneos-arm`: unc0ver, Chimera, Odyssey, checkra1n); iOS 15 and later the
 rootless one under `/var/jb` (`iphoneos-arm64`: Dopamine, palera1n). Both
 come with each Resize APFS release from 0.6.0 on. To install afterwards,
-`orchard install` without resizing (`--no-split`), or Skip at "make room" in
+`orchard install` without resizing (`--no-split`), or Skip at "Split storage" in
 the installer app ([install.md](install.md)).
 
 ## Without starting iOS: ramdisk
@@ -153,8 +155,8 @@ the installer app ([install.md](install.md)).
 Apple's own restore system from DFU mode with a program of ours in it, and
 the computer does the resize, as `install --split` does. Nothing is restored
 or updated, and no jailbreak is used. For A7 to A11 devices with iOS 12 or
-later. On A7 to A10X it is the route taken when none is named; on the A11
-only when named.
+later, and for the [32-bit devices](#32-bit-devices-a5-to-a6x). On A5 to A10X
+it is the route taken when none is named; on the A11 only when named.
 
 A7 (iPad Air, iPad mini 2 and 3, iPhone 5s): the restore system starts
 through the patched iBSS and iBEC, as on A8 and A9. Run on one iPad Air from a
@@ -210,6 +212,47 @@ more; the second press cancels it: APFS gives the shrink up and puts iOS back
 at the size it had, and the device restarts into iOS.
 The installer does the same. A computer that didn't start it can only
 restart the device into iOS, once no resize runs.
+
+### 32-bit devices (A5 to A6X)
+
+The same command resizes the 32-bit devices, whose storage is HFS+ on
+Apple's LwVM partition table instead of APFS: iPhone 4s, 5 and 5c, iPad 2,
+3 and 4, iPad mini, iPod touch 5 and the Apple TV 3, on every iOS version
+they run (iPhone 5, 5c and iPad 4 keep HFS+ on iOS 10.3 too).
+It starts the restore system of Apple's that orchard's board data names
+for the device (iOS 8.4.1 on the iPhone 4s) with a program of ours in place of Apple's restore program; the
+kernel's own HFS resize moves the files, and the program writes the
+partition table. A passcode may be set.
+
+- **The ramdisk starts from pwned DFU mode.** No tool of ours enters the
+  boot ROM of these chips: a Pico with checkm8 does (as for
+  `orchard install` there). Found running iOS, the resize asks "How to start
+  it": kDFU, which it enters from the device's own jailbroken iOS over SSH,
+  as the install does there, or DFU mode, where it waits for your Pico to
+  open the device. A device that is not jailbroken takes DFU mode.
+  `--no-kloader` answers DFU mode; a script without it takes kDFU. You can
+  also open the device with the Pico before the command: it goes on from
+  there. The way through kDFU has not been run on a device yet.
+- Sizes go in steps of the storage's chunks (32 MB on an iPhone 4s).
+- After a run the screen can show a faint picture from before it (seen on
+  an iPhone 4s: the clock of the last Lock Screen under the new one).
+  Turning the device off and on again cleared it. Why it stays is not
+  known.
+- A resize that runs can't be cancelled: the kernel finishes it. A lost
+  cable or a closed terminal doesn't stop it either.
+- **iOS 10.3 and later** (iPhone 5, 5c and iPad 4 only) use APFS on these
+  devices. This route doesn't handle that: it isn't offered there.
+- **Apple TV (3rd generation, 2013, AppleTV3,2)**: not offered. No keys
+  for its firmware are published, so its restore system can't be prepared.
+  The 2012 model (AppleTV3,1) is covered.
+
+Run on one iPhone 4s (32 GB, iOS 9.3.6, passcode set): iOS made smaller to
+4 GB in 108 seconds with its files moved, iOS starting and its photos and
+videos intact afterwards, and made larger again to the whole disk in 25
+seconds by `orchard resize --ramdisk --size 0 --erase-linux` from a Mac. The
+other devices have not been run on a device: for each, orchard's board data
+names Apple's restore system with its keys, each checked by decrypting the
+file, and the command is offered where that data is.
 
 ## Options
 

@@ -546,7 +546,7 @@ fn lwvm_plan(
     };
     if boot.is_null() && layout.disk.header.is_some() {
         return Err(Error::new(Code::Format, "there is no room for the boot partition m1n1 starts the system from beside the root")
-            .hint(format!("the free space needs 512 MiB more than the system's {:.1} GB, inside the space iOS's partition header allows; make more room in iOS first", floor as f64 / 1e9)));
+            .hint(format!("the free space needs 512 MiB more than the system's {:.1} GB, inside the space iOS's partition header allows; free up more space in iOS first", floor as f64 / 1e9)));
     }
     let (number, partuuid, create) = match &target.kind {
         Kind::Free => {

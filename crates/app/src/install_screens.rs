@@ -538,7 +538,7 @@ pub fn split_erase_dialog(layout: &Layout, approved: bool, connected: bool, stuc
 fn no_room(layout: &Layout, flow: &Flow, seconds: f32, cx: &mut Context<Installer>) -> Div {
     let free = layout.max_omarchy_gb();
     let minimum = flow.space.minimum_gb();
-    let mut subtitle = orchard_flow::for_device(&format!("{} needs at least {minimum} GB, and iPadOS can spare {free} GB right now.", sys())).to_owned();
+    let mut subtitle = orchard_flow::for_device(&format!("{} needs at least {minimum} GB, and iPadOS can free up {free} GB right now.", sys())).to_owned();
     if let Some(hint) = orchard_flow::no_room_hint(layout) {
         subtitle = format!("{subtitle} {hint}");
     }
@@ -949,15 +949,18 @@ fn starting_ipad(installer: &mut Installer, slow: bool, details: bool, cx: &mut 
         Step { parts: &[Part::Text("Leave it connected")], duration: None },
         Step { parts: &[Part::Text("Unlock your iPad when the Lock Screen appears")], duration: None },
     ];
-    // An Apple TV has no Lock Screen: its step is left out.
-    let steps = if orchard_flow::device_locks() { STEPS } else { &STEPS[..1] };
+    // An Apple TV has no Lock Screen, and the ramdisk route starts none: the
+    // step is left out.
+    let ramdisk = details && installer.flow.helper() == Some(orchard_flow::Helper::Ramdisk);
+    let steps = if orchard_flow::device_locks() && !ramdisk { STEPS } else { &STEPS[..1] };
     let attempt = installer.flow.start_attempt;
     let mut panel = div().w_full().flex().flex_col().gap(px(16.));
     if slow {
         panel = panel.child(
-            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(
-                "Your iPad hasn't answered yet. If it shows the Lock Screen or Home Screen and nothing happens, start over.",
-            )),
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(match ramdisk {
+                true => "Your iPad hasn't answered yet. If nothing happens, start over.",
+                false => "Your iPad hasn't answered yet. If it shows the Lock Screen or Home Screen and nothing happens, start over.",
+            })),
         );
     } else {
         panel = panel.children(attempt_line(attempt));
@@ -1064,7 +1067,10 @@ fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orch
 
 /// 10.4, 10.5: the user brings the device into pwned DFU mode with a board.
 fn wait_pwned(device: &orchard_flow::Device, failed: u32, restarting: bool, cx: &mut Context<Installer>) -> Div {
-    const STEPS: &[Step] = &[Step { parts: &[Part::Text("Use your usbliter8 board. This window moves on by itself.")], duration: None }];
+    // The 32-bit boards are opened by checkm8 from a Pico.
+    const PICO: &[Step] = &[Step { parts: &[Part::Text("Use your Raspberry Pi Pico with checkm8. This window moves on by itself.")], duration: None }];
+    const USBLITER8: &[Step] = &[Step { parts: &[Part::Text("Use your usbliter8 board. This window moves on by itself.")], duration: None }];
+    let (steps, board) = if device.arm { (PICO, "Pico") } else { (USBLITER8, "usbliter8 board") };
     let head = div()
         .flex()
         .flex_col()
@@ -1075,7 +1081,7 @@ fn wait_pwned(device: &orchard_flow::Device, failed: u32, restarting: bool, cx: 
     let mut panel = div().w_full().flex().flex_col().gap(px(16.));
     if failed > 0 {
         panel = panel.child(
-            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("That didn't work. Your iPad started iPadOS again. Try again with your usbliter8 board.")),
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(&format!("That didn't work. Your iPad started iPadOS again. Try again with your {board}."))),
         );
     }
     // Out of the helper's iOS first: a board doesn't take it from there.
@@ -1084,7 +1090,7 @@ fn wait_pwned(device: &orchard_flow::Device, failed: u32, restarting: bool, cx: 
     }
     // In a row, so the link is as wide as its text; 24 px below the steps.
     let links = div().flex().flex_row().mt(px(-20.)).child(crate::screens::trouble(cx));
-    column().child(head).child(panel.child(steps_natural(STEPS))).child(links)
+    column().child(head).child(panel.child(steps_natural(steps))).child(links)
 }
 
 /// The installer takes the device from its own jailbroken iOS into kDFU
@@ -1696,14 +1702,20 @@ pub(crate) fn gradient_text(text: &str) -> gpui::StyledText {
 }
 
 /// 3.7: storage not prepared.
-fn not_prepared(cx: &mut Context<Installer>) -> Div {
+/// "Use the whole iPad instead" stands here too, where the board starts
+/// without iPadOS: a split may not be possible on it at all (tools#453).
+fn not_prepared(flow: &Flow, cx: &mut Context<Installer>) -> Div {
+    let mut buttons = actions().child(primary("continue", "Continue", 18., 9., Event::Continue, cx));
+    if flow.whole_ipad_from_here() {
+        buttons = buttons.child(whole_ipad_button(cx));
+    }
     column()
         .child(header(
             orchard_flow::for_device("Your iPad's storage is not prepared yet"),
             orchard_flow::for_device(&format!("Your iPad restarts and the installer walks you through the next steps to split the storage between iPadOS and {}.", sys())).to_owned(),
             RED,
         ))
-        .child(actions().child(primary("continue", "Continue", 18., 9., Event::Continue, cx)).child(div().ml(px(12.)).child(crate::screens::options_link(orchard_flow::rules::OptionsFor::Helper, cx))))
+        .child(buttons.child(div().ml(px(12.)).child(crate::screens::options_link(orchard_flow::rules::OptionsFor::Helper, cx))))
 }
 
 /// 3.9: the install failed.
@@ -1902,7 +1914,7 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         State::CreateAccount { account, env, .. } => create_account(installer, account, env.is_some(), cx).into_any_element(),
         // The erase dialog (3.6) sits over the form: what was typed stays.
         State::ConfirmErase { account, .. } => create_account(installer, account, true, cx).into_any_element(),
-        State::NotPrepared { .. } => not_prepared(cx).into_any_element(),
+        State::NotPrepared { .. } => not_prepared(&installer.flow, cx).into_any_element(),
         State::Installing { percent, link: Link::Lost, streamed: false, .. } => {
             let _ = percent;
             column()

@@ -426,7 +426,7 @@ mod linux {
         let input = data.endpoint::<Bulk, In>(endpoint(true)?)?;
         let output = data.endpoint::<Bulk, Out>(endpoint(false)?)?;
         let stream = Stream { _data: data, input, output, pending: Vec::new(), position: 0 };
-        Ok((stream, Port::claimed(opened, control)))
+        Ok((stream, Port::claimed(opened, info.id(), control)))
     }
 
     impl Serial for Stream {

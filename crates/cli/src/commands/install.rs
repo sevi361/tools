@@ -366,7 +366,6 @@ pub(super) fn flow_options(access: Option<&str>, boot: Option<&str>, tool: &Tool
         from_proxy: false,
         only_room: false,
         asks_linux_password: false,
-        recommend_named: false,
         asks_passcode_history: false,
         settles_storage: false,
         leaves_recovery: false,
@@ -424,7 +423,7 @@ fn found_stop(out: &mut Out, device: &orchard_flow::Device, mode: UsbMode, view:
                 .collect();
             let said = orchard_flow::for_device("This iPadOS version isn't supported yet");
             out.fail(said);
-            out.sub(orchard_flow::for_device(&format!("Making room on this iPad needs iPadOS {}.", ranges.join(" or "))).to_owned());
+            out.sub(orchard_flow::for_device(&format!("Splitting the storage of this iPad needs iPadOS {}.", ranges.join(" or "))).to_owned());
             out.muted("Supported devices: https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md");
             return Some((Exit::Unsupported, "unsupported-version", said.to_owned()));
         }
@@ -445,7 +444,7 @@ fn found_stop(out: &mut Out, device: &orchard_flow::Device, mode: UsbMode, view:
             dfu_block(
                 out,
                 orchard_flow::for_device("Put your iPad in DFU mode"),
-                Some("Linux can't enter DFU mode by itself; the buttons do the restart."),
+                Some("Linux can't enter DFU mode by itself. Use the buttons instead."),
                 device.sequence,
                 Some(&device.name),
                 wait,
@@ -2357,7 +2356,7 @@ impl Shared {
             dfu_block(
                 out,
                 orchard_flow::for_device("Put your iPad in DFU mode"),
-                Some("Linux can't enter DFU mode by itself; the buttons do the restart."),
+                Some("Linux can't enter DFU mode by itself. Use the buttons instead."),
                 device.sequence,
                 Some(&device.name),
                 wait,
@@ -3140,8 +3139,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     };
                     match cancelled {
                         Ok(true) => out.muted(orchard_flow::for_device("The resize was cancelled. iPadOS is as it was; your iPad restarts.")),
-                        Ok(false) => out.fail(orchard_flow::for_device("Your iPad wasn't found to cancel the resize: it goes on by itself")),
-                        Err(e) => out.fail(format!("{}: {e}", orchard_flow::for_device("The resize couldn't be cancelled and goes on on your iPad"))),
+                        Ok(false) => out.fail(orchard_flow::for_device("Your iPad isn't connected, so the resize couldn't be cancelled and continues")),
+                        Err(e) => out.fail(format!("{}: {e}", orchard_flow::for_device("The resize couldn't be cancelled and continues on your iPad"))),
                     }
                 }
                 // Leaves a temporary iPadOS by restarting the iPad, as the window does.
@@ -3180,7 +3179,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             disk_asked = true;
             out.term.live(None);
             out.term.blank();
-            out.heading("A disk file is there already", None);
+            out.heading("A disk file already exists", None);
             out.term.line(vec![s(format!("  {path}"), BLUE)]);
             out.sub("Replacing it erases what is on it. Another one goes beside it.");
             let q = vec![s("  ", FG), s("1", BLUE), s(" another disk  ", MUTED), s("2", BLUE), s(" replace it  ", MUTED), s("[1] ", MUTED)];
@@ -3194,7 +3193,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                 }
                 None => {
                     out.event(json!({"event": "needs", "action": "input", "flag": "--replace or --another"}));
-                    out.fail(format!("{path} is there already: run again with --replace (erases it) or --another"));
+                    out.fail(format!("{path} already exists: run again with --replace (erases it) or --another"));
                     send(Event::Quit);
                     std::thread::sleep(Duration::from_secs(1));
                     return finish(&mut out, Exit::NeedsInput, "needs-input", "--replace or --another");
@@ -3443,10 +3442,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                         None if args.access_route().is_some() => true,
                         None => {
                             out.term.blank();
-                            out.heading("Next, make room", None);
+                            out.heading("Next, split the storage", None);
                             let rows = vec![
-                                vec![s(format!("{:<24}", "Split the storage"), FG), s(orchard_flow::for_device(&format!("iPadOS gives up space for {name}")), MUTED)],
-                                vec![s(format!("{:<24}", "Skip this step"), FG), s(orchard_flow::for_device("only if this iPad has been set up before"), MUTED)],
+                                vec![s(format!("{:<24}", "Split storage"), FG), s(orchard_flow::for_device("keeps iPadOS, apps and data"), MUTED)],
+                                vec![s(format!("{:<24}", "Use existing partitions"), FG), s(orchard_flow::for_device("if this iPad was set up before"), MUTED)],
                             ];
                             match out.term.pick(&rows, 0, "↑ ↓ choose · Enter go on · Esc leave") {
                                 Some(index) => index == 0,
@@ -3595,7 +3594,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     // split (T.16): asked in the run, never by a flag.
                     let whole = flow.whole_ipad_offered() && out.term.tty;
                     if max < min {
-                        out.fail(orchard_flow::for_device(&format!("{name} needs at least {min} GB, and iPadOS can spare {max} GB right now")).to_owned());
+                        out.fail(orchard_flow::for_device(&format!("{name} needs at least {min} GB, and iPadOS can free up {max} GB right now")).to_owned());
                         match orchard_flow::no_room_hint(layout) {
                             Some(hint) => out.para(&hint),
                             // A kept snapshot: its title (the note above said
@@ -3676,7 +3675,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                         }
                         // No: the size again, or with --split nothing to ask again.
                         if args.split.flatten().is_some() {
-                            out.fail(format!("Nothing was changed. {name} recommends {recommended} GB; iPadOS can spare {max} GB right now."));
+                            out.fail(format!("Nothing was changed. {name} recommends {recommended} GB; iPadOS can free up {max} GB right now."));
                             send(Event::Quit);
                             std::thread::sleep(Duration::from_secs(1));
                             return finish(&mut out, Exit::NeedsInput, "needs-input", "below recommended");
@@ -4529,17 +4528,10 @@ fn parked(args: &LaunchArgs, out: &mut Out, usb: &orchard_usb::Device) -> Option
     }
     let (mut manager, entries) = match launcher::list_connected(usb, Some("the m1n1 already running")) {
         Ok(listed) => listed,
-        Err(e) => {
-            out.warn(&e);
-            restart_from(out, "It can't start the system");
-            return None;
-        }
+        Err(e) => return unreadable(args, out, &e.to_string(), |out| restart_from(out, "It can't start the system")),
     };
     if entries.is_empty() {
-        launcher::restart(&mut manager);
-        out.fail(orchard_flow::for_device("Nothing to start on this iPad"));
-        out.sub("No installed system was found on it. Install one first. It restarts into its own system.");
-        return Some(finish(out, Exit::Failed, "nothing-installed", "no installed system"));
+        return Some(nothing_parked(args, out, || launcher::restart(&mut manager)));
     }
     let default = entries.iter().position(|entry| entry.default).unwrap_or(0);
     let index = match choose_entry(out, args, &entries, default) {
@@ -4564,6 +4556,37 @@ fn parked(args: &LaunchArgs, out: &mut Out, usb: &orchard_usb::Device) -> Option
     say_starting(out, &entry_labels(&entries)[index], w);
     Some(finish(out, Exit::Done, "done", ""))
 }
+
+/// The m1n1 a device waits in can't read its systems. A launch goes on from
+/// the device's own system (`restart`); `--list` only looks, so it ends
+/// there and the device stays as it is.
+fn unreadable(args: &LaunchArgs, out: &mut Out, why: &str, restart: impl FnOnce(&mut Out)) -> Option<ExitCode> {
+    if args.list {
+        out.fail(why);
+        out.sub(STAYS_IN_M1N1);
+        return Some(finish(out, Exit::Failed, "proxy", why));
+    }
+    out.warn(why);
+    restart(out);
+    None
+}
+
+/// Nothing is installed on a device that waits in m1n1: a launch takes it
+/// back to its own system (`restart`), `--list` leaves it.
+fn nothing_parked(args: &LaunchArgs, out: &mut Out, restart: impl FnOnce()) -> ExitCode {
+    out.fail(orchard_flow::for_device("Nothing to start on this iPad"));
+    out.sub("No installed system was found on it. Install one first.");
+    if args.list {
+        out.sub(STAYS_IN_M1N1);
+    } else {
+        restart();
+        out.sub("It restarts into its own system.");
+    }
+    finish(out, Exit::Failed, "nothing-installed", "no installed system")
+}
+
+/// What `--list` says of a device it found in m1n1 and has nothing of.
+const STAYS_IN_M1N1: &str = "It stays in m1n1: --list changes nothing.";
 
 /// The installed system runs on the device already. A plain launch is done;
 /// one that names an entry (or lists them) goes on (None): the flow
@@ -5273,6 +5296,29 @@ mod tests {
         assert!(screen.take().contains("is running on it already"));
     }
 
+    /// 2027-01-02, an iPhone 5: `launch --from-proxy --list` restarted it
+    /// out of m1n1, which couldn't read its storage, and went on to kDFU.
+    #[test]
+    fn a_list_never_takes_a_device_out_of_m1n1() {
+        let screen = Screen::default();
+        let mut out = Out { term: Term::to(Box::new(screen.clone())), json: false };
+        for (given, restarts) in [(&["--from-proxy", "--list"][..], false), (&["--list"][..], false), (&["--from-proxy"][..], true), (&["--entry", "a"][..], true)] {
+            let args = launch_args(given).unwrap();
+            let mut restarted = false;
+            // m1n1 can't read the storage: a launch goes on, --list ends.
+            let ended = unreadable(&args, &mut out, "no storage support", |_| restarted = true);
+            assert_eq!((restarted, ended.is_some()), (restarts, !restarts), "{given:?}");
+            let shown = screen.take();
+            assert!(shown.contains("no storage support") && shown.contains("It stays in m1n1") != restarts, "{given:?}: {shown}");
+            // Nothing is installed: both end.
+            let mut restarted = false;
+            nothing_parked(&args, &mut out, || restarted = true);
+            assert_eq!(restarted, restarts, "{given:?}");
+            let shown = screen.take();
+            assert!(shown.contains("It restarts into its own system") == restarts && shown.contains("It stays in m1n1") != restarts, "{given:?}: {shown}");
+        }
+    }
+
     #[test]
     fn a_device_in_the_proxy_can_restart_with_another_m1n1() {
         let args = launch_args(&["--from-proxy", "--m1n1", "m1n1.macho"]).unwrap();
@@ -5451,6 +5497,7 @@ mod tests {
 
     #[test]
     fn a_round_in_ios_waits_for_enter_and_takes_dfu_mode_by_hand_meanwhile() {
+        orchard_flow::set_device_model_here(orchard_flow::Model::IpadHome);
         use orchard_flow::{Device, DeviceId, Model, OsVersion, Routes, Support};
         let device = Device { id: DeviceId("e".into()), board: "j71b".into(), name: "iPad 6".into(), model: Model::IpadHome, sequence: Sequence::HomePower, support: Support::Supported, os: OsVersion::Unknown, routes: Routes::default(), arm: false, a11: false, passcode: None, whole_device: false };
         let held = Flow { state: State::DfuAgain { device: device.clone(), why: Again::Install, seen: Some(UsbMode::Normal), recovery: None, again: false, awaits_start: true, by_hand: false, started: false }, ..Flow::new() };
@@ -5803,6 +5850,7 @@ channels = [{ name = "stable" }]
                 ],
                 boot: vec![Start::Ibss, Start::Palera1n],
                 kdfu: false,
+                from_dfu: false,
             },
             arm: false,
             a11: true,
@@ -6036,7 +6084,7 @@ channels = [{ name = "stable" }]
             ["  Quit it if starting your iPad doesn't work: it can keep the installer from", "  starting it."]
         );
         // A notice: its next rows start under its words, after the mark.
-        let notice = vec![s("! ", YELLOW), s("The storage is being resized. Ctrl-C again within 5 seconds quits; the resize goes on on your iPad either way.", YELLOW)];
+        let notice = vec![s("! ", YELLOW), s("The storage is being resized. Ctrl-C again within 5 seconds quits; the resize continues on your iPad either way.", YELLOW)];
         let rows = shown(&[notice], Some(59));
         assert!(rows[0].starts_with("! The storage") && rows[1..].iter().all(|row| row.starts_with("  ") && !row.starts_with("   ")), "{rows:?}");
         // A numbered step: under its words, after the number.
@@ -6175,6 +6223,7 @@ channels = [{ name = "stable" }]
     /// The same through the run's loop: flows as the driver sends them.
     #[test]
     fn the_using_notice_stands_once_on_the_terminal() {
+        orchard_flow::set_device_model_here(orchard_flow::Model::IpadHome);
         let screen = Screen::default();
         let mut out = Out { term: Term::wide(Box::new(screen.clone()), Some(80)), json: false };
         let cli = <crate::args::Cli as clap::Parser>::try_parse_from(["orchard", "install", "omarchy-a"]).unwrap();
@@ -6198,7 +6247,7 @@ channels = [{ name = "stable" }]
 
     fn split_progress(released: u64) -> orchard_flow::SplitProgress {
         let mb = 1_000_000u64;
-        orchard_flow::SplitProgress { before_bytes: 64_000 * mb, target_bytes: 62_200 * mb, measured_bytes: 64_000 * mb - released * mb, step_target_bytes: Some(63_000 * mb), confirmed_at: None, started_at: None }
+        orchard_flow::SplitProgress { before_bytes: 64_000 * mb, target_bytes: 62_200 * mb, measured_bytes: 64_000 * mb - released * mb, step_target_bytes: Some(63_000 * mb), step_from_bytes: None, confirmed_at: None, started_at: None, step_started_at: None }
     }
 
     /// "Shrink iPadOS  [bar]  0%  0 of 1.8 GB released  2:00": drawn again
@@ -6315,15 +6364,15 @@ channels = [{ name = "stable" }]
         assert_eq!(row(Some(39)), ["  2  Hold Home and Power together", "     ~10 s"]);
     }
 
-    /// "❯ Split the storage      iPadOS gives up space for Debian": the
+    /// "❯ Split storage           keeps iPadOS, apps and data": the
     /// second column under the first where the row doesn't fit; the mark
     /// stays on the row's first line.
     #[test]
     fn a_choice_of_two_columns_fits_the_terminal() {
         use super::super::term::pick_rows;
         let rows = [
-            vec![s(format!("{:<24}", "Split the storage"), FG), s("iPadOS gives up space for Debian", MUTED)],
-            vec![s(format!("{:<24}", "Skip this step"), FG), s("only if this iPad has been set up before", MUTED)],
+            vec![s(format!("{:<24}", "Split storage"), FG), s("keeps iPadOS, apps and data", MUTED)],
+            vec![s(format!("{:<24}", "Use existing partitions"), FG), s("if this iPad was set up before", MUTED)],
         ];
         for room in ROOMS {
             for (i, row) in rows.iter().enumerate() {
@@ -6338,12 +6387,12 @@ channels = [{ name = "stable" }]
                 if let Some(room) = room {
                     assert!(marked.iter().all(|row| text_width(row) <= room), "{room}: {marked:?}");
                 }
-                let one = room.is_none_or(|room| room >= if i == 0 { 60 } else { 68 });
+                let one = room.is_none_or(|room| room >= if i == 0 { 55 } else { 58 });
                 assert_eq!(marked.len() == 1, one, "{room:?}: {marked:?}");
             }
         }
-        let narrow: Vec<String> = pick_rows(&rows[1], true, Some(39)).iter().map(|row| plain(row)).collect();
-        assert_eq!(narrow, ["  ❯ Skip this step", "      only if this iPad has been set up", "      before"]);
+        let narrow: Vec<String> = pick_rows(&rows[1], true, Some(36)).iter().map(|row| plain(row)).collect();
+        assert_eq!(narrow, ["  ❯ Use existing partitions", "      if this iPad was set up before"]);
     }
 
     /// "  Press y to use the whole iPad instead (iPadOS is erased), or Enter
@@ -6377,6 +6426,7 @@ channels = [{ name = "stable" }]
     /// lines say Apple's restore system.
     #[test]
     fn the_ramdisk_route_says_what_runs_on_the_device() {
+        orchard_flow::set_device_model_here(orchard_flow::Model::IpadHome);
         use orchard_flow::Helper;
         assert_eq!(running_said(Some(Helper::Ramdisk)), "Your iPad runs Apple's restore system with the installer's program");
         assert_eq!(starting_said(Some(Helper::Ramdisk)), ("Starting Apple's restore system on your iPad", "a few minutes"));
@@ -6416,7 +6466,7 @@ channels = [{ name = "stable" }]
             out.para("Nothing was lost. Once the installer's app runs again, the split continues at 63 GB for Debian, as you approved.");
             out.muted(format!("Install tools published with {}", published_said("https://github.com/OrchardLinux/orchard/releases/download/dev-20261216.0416")));
             out.ok_note("The storage is split", "iPadOS 65 GB · Debian 63 GB");
-            out.fail("Debian needs at least 8 GB, and iPadOS can spare 3 GB right now");
+            out.fail("Debian needs at least 8 GB, and iPadOS can free up 3 GB right now");
             out.term.live_restart(vec![s("Starting Apple's restore system on your iPad", FG), s("  a few minutes", MUTED)]);
             out.term.live(None);
         };
@@ -6505,8 +6555,10 @@ channels = [{ name = "stable" }]
             target_bytes: 60 * gb,
             measured_bytes: 128 * gb - 25_800_000_000,
             step_target_bytes: Some(128 * gb - 30_800_000_000),
+            step_from_bytes: None,
             confirmed_at: None,
             started_at: None,
+            step_started_at: None,
         };
         let line = shrink_line("Shrink iPadOS", &p, None);
         let text: String = line.iter().map(|(t, _)| t.as_str()).collect();

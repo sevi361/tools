@@ -261,13 +261,13 @@ pub struct Executor {
     /// A board data directory given for development (`--data`).
     explicit_data: Option<PathBuf>,
     /// The board data in use, once resolved.
-    data: Arc<Mutex<Option<PathBuf>>>,
+    data: Arc<ReadOnce<PathBuf>>,
     /// Where finished files go, named by their SHA-256.
     cache: PathBuf,
     events: Sender<Event>,
-    release: Arc<Mutex<Option<Release>>>,
+    release: Arc<ReadOnce<Release>>,
     /// The release's manifest for the 32-bit boards, once read.
-    release_arm: Arc<Mutex<Option<Release>>>,
+    release_arm: Arc<ReadOnce<Release>>,
     /// Where the release index is: the published one, a local build's, or
     /// a system of orchard's list and its channel (`system:` + repository
     /// `#` channel, read when the release is), as the user chose it.
@@ -335,13 +335,62 @@ pub struct Executor {
     /// One download per file at a time: whoever comes second waits and takes
     /// the finished file (two writers on one partial file broke each other).
     downloads: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>>,
-    tools: Arc<Mutex<Option<crate::orchard_tools::Tools>>>,
+    tools: Arc<ReadOnce<crate::orchard_tools::Tools>>,
     /// Each device's serial number, where iBoot gave it (recovery mode).
     serials: Arc<Mutex<HashMap<String, String>>>,
     /// The Orchard the device gets (the Options' "Orchard version").
     orchard: Arc<Mutex<orchard_flow::Orchard>>,
     /// That Orchard's build, per architecture (true: 32-bit), once read.
     builds: Arc<Mutex<HashMap<bool, crate::channel::Build>>>,
+}
+
+/// What is read once for the choice in effect (the release, its board data,
+/// its tools). One reader at a time; the others wait for what it finds.
+/// Another choice never waits for a reader: it forgets what was read, and
+/// what that reader still brings is its own, not the new choice's.
+struct ReadOnce<T> {
+    /// How often it was forgotten, and what was read since.
+    kept: Mutex<(u64, Option<T>)>,
+    reading: Mutex<()>,
+}
+
+impl<T> Default for ReadOnce<T> {
+    fn default() -> ReadOnce<T> {
+        ReadOnce { kept: Mutex::new((0, None)), reading: Mutex::new(()) }
+    }
+}
+
+impl<T: Clone> ReadOnce<T> {
+    fn kept(&self) -> std::sync::MutexGuard<'_, (u64, Option<T>)> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn get(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        if let Some(value) = &self.kept().1 {
+            return Ok(value.clone());
+        }
+        let _one = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        let choice = match &*self.kept() {
+            (_, Some(value)) => return Ok(value.clone()),
+            (choice, None) => *choice,
+        };
+        let value = read()?;
+        let mut kept = self.kept();
+        if kept.0 == choice {
+            kept.1 = Some(value.clone());
+        }
+        Ok(value)
+    }
+
+    fn forget(&self) {
+        let mut kept = self.kept();
+        *kept = (kept.0 + 1, None);
+    }
+
+    #[cfg(test)]
+    fn set(&self, value: T) {
+        self.kept().1 = Some(value);
+    }
 }
 
 impl Executor {
@@ -453,7 +502,9 @@ impl Executor {
         }
         use std::sync::atomic::Ordering::SeqCst;
         if let Some(board) = &board {
-            self.root_arch.store(if self.is_arm(board) { 2 } else { 1 }, SeqCst);
+            // (As the device says it: the board data may have to be fetched
+            // first, and the flow waits for this to return.)
+            self.root_arch.store(if device.is_some_and(|device| device.arm) { 2 } else { 1 }, SeqCst);
             // Another board than the one before (the same unit, told apart
             // in DFU mode): what was fetched for that one is for nothing.
             let before = self.root_board.lock().expect("root board lock").replace(board.clone());
@@ -732,6 +783,7 @@ impl Executor {
             }
             Asset::KernelPackage => {
                 let board = need_board()?;
+                let started = self.epochs.now();
                 let rel = self.release_for(board)?;
                 let layer = &rel
                     .platform_for(board)
@@ -760,7 +812,12 @@ impl Executor {
                     }
                     None => None,
                 };
-                self.kernel.lock().expect("kernel lock").insert(board.to_owned(), found);
+                // Another system or orchard was chosen meanwhile: not its package.
+                let mut kernel = self.kernel.lock().expect("kernel lock");
+                let now = self.epochs.now();
+                if (now.system, now.orchard) == (started.system, started.orchard) {
+                    kernel.insert(board.to_owned(), found);
+                }
                 Ok(())
             }
             // What the ramdisk route's start reads ([`ramdisk_needs`]), by
@@ -845,15 +902,24 @@ impl Executor {
             Need::Img3DeviceTree => iboot(Some("DeviceTree")),
             Need::RamdiskPrograms => {
                 let files = self.ramdisk.lock().expect("ramdisk lock").1.clone();
-                self.ramdisk_programs(files.as_deref()).map(drop)
+                match self.ramdisk_arm32()? {
+                    Some(_) => self.ramdisk_program_arm32(files.as_deref()).map(drop),
+                    None => self.ramdisk_programs(files.as_deref()).map(drop),
+                }
             }
             // Which one: the model's newest, as the start looks it up.
             Need::RestoreSystem => {
                 let device = self.ramdisk_device.lock().expect("ramdisk device lock").clone().ok_or_else(|| Error::new(Code::NotFound, "no device known yet"))?;
                 let catalog = orchard_boards::catalog::Catalog::open(&self.data()?)?;
                 let entry = catalog.board(&device.board)?;
-                let restore = crate::ramdisk_access::firmware(&catalog, &device)?;
                 let store = orchard_cache::store::Store::open(Some(&self.cache))?;
+                // A 32-bit board's is its own firmware's, which its patched
+                // iBoot is from too.
+                if catalog.board_chip(&entry)?.image_format == "img3" {
+                    orchard_cache::note!("fetch ahead: Apple's restore system of the {}'s firmware", entry.name);
+                    return orchard_cache::http::while_needed(still_needed(), || orchard_boards::boot_firmware::Plan::restore(&catalog, &entry)?.fetch_restore32(&entry, &store));
+                }
+                let restore = crate::ramdisk_access::firmware(&catalog, &device)?;
                 orchard_cache::note!("fetch ahead: Apple's restore system of iOS {} ({})", restore.version, restore.build);
                 orchard_boards::ramdisk::fetch_url_while(&store, &entry, &restore.url, &mut fetched, &still_needed()).map(drop)
             }
@@ -1019,10 +1085,10 @@ impl Executor {
         *current = orchard.clone();
         self.epochs.orchard.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.builds.lock().expect("builds lock").clear();
-        *self.release.lock().expect("release lock") = None;
-        *self.release_arm.lock().expect("release lock") = None;
-        *self.tools.lock().expect("tools lock") = None;
-        *self.data.lock().expect("data lock") = None;
+        self.release.forget();
+        self.release_arm.forget();
+        self.tools.forget();
+        self.data.forget();
         self.kernel.lock().expect("kernel lock").clear();
     }
 
@@ -1045,7 +1111,11 @@ impl Executor {
         let orchard = self.orchard.lock().expect("orchard lock").clone();
         let b = crate::channel::build(&self.cache, &orchard, arm)?;
         orchard_cache::note!("orchard: {} from {}", orchard.name(), b.base);
-        self.builds.lock().expect("builds lock").insert(arm, b.clone());
+        // Read for an orchard that was replaced meanwhile: not the new one's.
+        let current = self.orchard.lock().expect("orchard lock");
+        if *current == orchard {
+            self.builds.lock().expect("builds lock").insert(arm, b.clone());
+        }
         Ok(b)
     }
 
@@ -1054,11 +1124,11 @@ impl Executor {
     /// (the newest is fetched in the background for the next start; waited
     /// for only where no whole set is here); looked up once per run.
     pub fn orchard_tools(&self) -> Result<crate::orchard_tools::Tools> {
-        let mut slot = self.tools.lock().expect("tools lock");
-        if let Some(t) = slot.as_ref() {
-            return Ok(t.clone());
-        }
-        let t = if self.index().is_empty() {
+        self.tools.get(|| self.read_tools())
+    }
+
+    fn read_tools(&self) -> Result<crate::orchard_tools::Tools> {
+        Ok(if self.index().is_empty() {
             let orchard = self.orchard.lock().expect("orchard lock").clone();
             let fetcher = self.clone();
             crate::orchard_tools::current(&self.cache, &orchard, |r| self.has(r), move |r| fetcher.download(r))?
@@ -1071,9 +1141,7 @@ impl Executor {
                 board_data: b.board_data.clone(),
                 build: b.name.clone(),
             }
-        };
-        *slot = Some(t.clone());
-        Ok(t)
+        })
     }
 
     /// Fetches the newest build's tools now (`orchard data update`).
@@ -1123,6 +1191,26 @@ impl Executor {
         let pin = asset::pinned().ok_or_else(asset::missing)?;
         let file = self.download(&pin.receipt())?;
         asset::from_archive(&crate::companion_asset::unpack(&std::fs::read(&file)?)?)
+    }
+
+    /// The ramdisk route's program for the 32-bit chips, found as
+    /// [`Executor::ramdisk_programs`] finds the others.
+    pub fn ramdisk_program_arm32(&self, dir: Option<&Path>) -> Result<Vec<u8>> {
+        use crate::ramdisk_asset as asset;
+        if let Some(dir) = dir.map(Path::to_owned).or_else(asset::checkout_arm32) {
+            return asset::arm32_from_dir(&dir);
+        }
+        let pin = asset::pinned().ok_or_else(asset::missing)?;
+        let file = self.download(&pin.receipt())?;
+        asset::arm32_from_archive(&crate::companion_asset::unpack(&std::fs::read(&file)?)?)
+    }
+
+    /// The ramdisk route's device where its chip is a 32-bit one.
+    fn ramdisk_arm32(&self) -> Result<Option<orchard_flow::Device>> {
+        let Some(device) = self.ramdisk_device.lock().expect("ramdisk device lock").clone() else { return Ok(None) };
+        let catalog = orchard_boards::catalog::Catalog::open(&self.data()?)?;
+        let chip = catalog.board_chip(&catalog.board(&device.board)?)?;
+        Ok((chip.image_format == "img3").then_some(device))
     }
 
     /// The iPad companion, as [`Executor::companion_archive`] finds it.
@@ -1190,11 +1278,11 @@ impl Executor {
     /// (the launcher, or a release that names none) orchard's newest
     /// release's. Each is unpacked once into the cache under its hash.
     pub fn data(&self) -> Result<PathBuf> {
-        let mut slot = self.data.lock().expect("data lock");
-        if let Some(dir) = slot.as_ref() {
-            return Ok(dir.clone());
-        }
-        let dir = match &self.explicit_data {
+        self.data.get(|| self.read_data())
+    }
+
+    fn read_data(&self) -> Result<PathBuf> {
+        Ok(match &self.explicit_data {
             Some(dir) => dir.clone(),
             None => {
                 let built_on = match self.index().is_empty() {
@@ -1213,9 +1301,7 @@ impl Executor {
                 orchard_cache::note!("board data: {}", receipt.url);
                 self.board_data(&receipt)?
             }
-        };
-        *slot = Some(dir.clone());
-        Ok(dir)
+        })
     }
 
     /// The release's board data, unpacked under its hash (once).
@@ -1283,17 +1369,17 @@ impl Executor {
         *slot = index;
         drop(slot);
         self.epochs.system.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        *self.release.lock().expect("release lock") = None;
-        *self.release_arm.lock().expect("release lock") = None;
+        self.release.forget();
+        self.release_arm.forget();
         self.kernel.lock().expect("kernel lock").clear();
-        *self.tools.lock().expect("tools lock") = None;
-        *self.data.lock().expect("data lock") = None;
+        self.tools.forget();
+        self.data.forget();
     }
 
     /// A test's release for the 32-bit boards, as if it had been read.
     #[cfg(test)]
     pub(crate) fn set_release_arm(&self, release: Release) {
-        *self.release_arm.lock().expect("release lock") = Some(release);
+        self.release_arm.set(release);
     }
 
     /// Installs a local release build instead of the published one: its
@@ -1333,10 +1419,10 @@ impl Executor {
     }
 
     fn load_release(&self, arm: bool) -> Result<Release> {
-        let mut slot = if arm { &self.release_arm } else { &self.release }.lock().expect("release lock");
-        if let Some(rel) = slot.as_ref() {
-            return Ok(rel.clone());
-        }
+        if arm { &self.release_arm } else { &self.release }.get(|| self.read_release(arm))
+    }
+
+    fn read_release(&self, arm: bool) -> Result<Release> {
         let index_ref = self.index();
         // In a demo the release is the demo's own, for the system that was
         // chosen from its list: the facts its flow shows, with nothing
@@ -1347,9 +1433,7 @@ impl Executor {
             // reads it before it looks for the device finds the demo's
             // device on USB by then, as the approved recordings have it.)
             std::thread::sleep(crate::demo::RELEASE_READ);
-            let rel = crate::demo::release(&index_ref, arm);
-            *slot = Some(rel.clone());
-            return Ok(rel);
+            return Ok(crate::demo::release(&index_ref, arm));
         }
         if index_ref.is_empty() {
             return Err(Error::new(Code::InvalidInput, "no system is chosen to install"));
@@ -1411,7 +1495,6 @@ impl Executor {
         if let Some((_, tools)) = self.install_tools.as_ref().filter(|(for_arm, _)| *for_arm == arm) {
             rel.install_tools = Some(tools.clone());
         }
-        *slot = Some(rel.clone());
         Ok(rel)
     }
 
@@ -1460,6 +1543,9 @@ impl Executor {
         };
         if got.fetched > 0 {
             orchard_cache::note!("{}", download_timing(&receipt.url, got.fetched, got.kept, got.took));
+            // What older releases left goes, least recently used first, so
+            // the cache keeps its limit (what this run holds stays).
+            orchard_cache::downloads::keep_within(&self.cache, &|line| orchard_cache::note!("{line}"));
         }
         Ok(got.path)
     }
@@ -1473,7 +1559,11 @@ impl Executor {
             return Ok(());
         }
         let pin = orchard_cache::pinned::Pin { url: &receipt.url, bytes: receipt.bytes, sha256: &receipt.sha256 };
-        orchard_cache::pinned::fetch(&pin, &self.cache.join("files"), TIMEOUT, &mut |_| {}, needed, &|line| orchard_cache::note!("{line}")).map(drop)
+        let got = orchard_cache::pinned::fetch(&pin, &self.cache.join("files"), TIMEOUT, &mut |_| {}, needed, &|line| orchard_cache::note!("{line}"))?;
+        if got.is_some_and(|got| got.fetched > 0) {
+            orchard_cache::downloads::keep_within(&self.cache, &|line| orchard_cache::note!("{line}"));
+        }
+        Ok(())
     }
 }
 
@@ -1607,6 +1697,33 @@ mod tests {
         let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         z.write_all(&write(entries).unwrap()).unwrap();
         z.finish().unwrap()
+    }
+
+    /// Another choice never waits for what is still read for the one before
+    /// it (the driver makes it, and every answer waits behind it), and is
+    /// never handed that.
+    #[test]
+    fn another_choice_does_not_wait_for_the_reader_of_the_one_before() {
+        let once = Arc::new(ReadOnce::<u32>::default());
+        let (began, begins) = std::sync::mpsc::channel();
+        let (go, goes) = std::sync::mpsc::channel::<()>();
+        let reader = {
+            let once = once.clone();
+            std::thread::spawn(move || {
+                once.get(|| {
+                    began.send(()).unwrap();
+                    goes.recv().unwrap();
+                    Ok(1)
+                })
+            })
+        };
+        begins.recv().unwrap();
+        // (Would hang here if it waited: the reader goes on only after it.)
+        once.forget();
+        go.send(()).unwrap();
+        assert_eq!(reader.join().unwrap().unwrap(), 1);
+        assert_eq!(once.get(|| Ok(2)).unwrap(), 2);
+        assert_eq!(once.get(|| panic!("read twice")).unwrap(), 2);
     }
 
     #[test]
@@ -2160,7 +2277,7 @@ mod tests {
                 Some(m) => e.with_local_release(m).unwrap(),
                 None => e,
             };
-            *e.tools.lock().unwrap() = Some(crate::orchard_tools::Tools { build: "newest".into(), pongo: data("newest"), m1n1: data("newest"), board_data: data("newest") });
+            e.tools.set(crate::orchard_tools::Tools { build: "newest".into(), pongo: data("newest"), m1n1: data("newest"), board_data: data("newest") });
             e
         };
         let read = |e: &Executor| std::fs::read_to_string(e.data().unwrap().join("devices/aa1/device.toml")).unwrap();

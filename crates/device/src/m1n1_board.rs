@@ -3,7 +3,7 @@
 //! ROM, iBoot and Pongo name; they are in Apple's device tree, which m1n1
 //! keeps where iBoot left it. It is read once per time the device shows up
 //! in m1n1 (no state kept beyond this program run), through the proxy's
-//! stable calls, so any 64-bit m1n1 answers.
+//! stable calls, so any m1n1 answers.
 use orchard_formats::adt;
 use orchard_usb::{Device, Mode};
 use std::collections::HashMap;
@@ -21,6 +21,8 @@ const LIMIT: Duration = Duration::from_secs(20);
 const AGAIN: Duration = Duration::from_secs(5);
 
 enum Looked {
+    /// Being read by another thread ([`with_board_soon`]).
+    Running,
     Found(String, String),
     Failed(Instant),
 }
@@ -31,6 +33,16 @@ static LOOKED: Mutex<Option<HashMap<String, Looked>>> = Mutex::new(None);
 /// without naming them (`identity.chip`, `identity.board_id`, as hex the way
 /// the boot ROM writes them); else as it is.
 pub fn with_board(device: &Device) -> Device {
+    look(device, true)
+}
+
+/// The same without waiting for the device: what is known of it so far. It
+/// is read beside, and filled in by a later call once it has answered.
+pub fn with_board_soon(device: &Device) -> Device {
+    look(device, false)
+}
+
+fn look(device: &Device, waits: bool) -> Device {
     let mut device = device.clone();
     // One macOS holds back until Allow is clicked can't be opened yet.
     if device.mode != Mode::M1n1 || device.identity.chip.is_some() || device.identity.ecid.is_none() || device.approval_pending {
@@ -43,6 +55,22 @@ pub fn with_board(device: &Device) -> Device {
     let known = match looked.get(&key) {
         Some(Looked::Found(chip, board)) => Some((chip.clone(), board.clone())),
         Some(Looked::Failed(at)) if at.elapsed() < AGAIN => None,
+        Some(Looked::Running) if !waits => None,
+        _ if !waits => {
+            looked.insert(key.clone(), Looked::Running);
+            let device = device.clone();
+            std::thread::spawn(move || {
+                let found = match read(&device) {
+                    Ok((chip, board)) => Looked::Found(format!("{chip:04x}"), format!("{board:02x}")),
+                    Err(why) => {
+                        eprintln!("m1n1 at {}: its board isn't known: {why}", device.location);
+                        Looked::Failed(Instant::now())
+                    }
+                };
+                LOOKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, found);
+            });
+            None
+        }
         _ => match read(&device) {
             Ok((chip, board)) => {
                 let ids = (format!("{chip:04x}"), format!("{board:02x}"));
@@ -70,7 +98,7 @@ fn read(device: &Device) -> Result<(u32, u32), String> {
     proxy.ping(left()?.min(Duration::from_secs(3))).map_err(|e| e.to_string())?;
     let at = proxy.call(P_GET_BOOTARGS, &[], left()?).map_err(|e| e.to_string())?;
     let args = proxy.read(at, BOOT_ARGS, left()?).map_err(|e| e.to_string())?;
-    let (start, size) = tree_at(&args).ok_or("the boot arguments are not iBoot's 64-bit ones")?;
+    let (start, size) = tree_at(&args).or_else(|| tree_at_32(&args)).ok_or("the boot arguments are not iBoot's")?;
     let tree = proxy.read(start, size, left()?).map_err(|e| e.to_string())?;
     let unit = adt::unit(&tree).map_err(|e| e.to_string())?;
     // The tree must be this device's: the ECID its serial names.
@@ -102,6 +130,20 @@ fn tree_at(args: &[u8]) -> Option<(u64, usize)> {
     (start >= phys_base && end <= phys_base.checked_add(mem_size)?).then_some((start, size))
 }
 
+/// The same from what a 32-bit iBoot passes (m1n1's `struct boot_args32`,
+/// src/arm32/a32_startup.c, revision 1), which the 32-bit m1n1 keeps.
+fn tree_at_32(args: &[u8]) -> Option<(u64, usize)> {
+    let u32_at = |at: usize| Some(u64::from(u32::from_le_bytes(args.get(at..at + 4)?.try_into().ok()?)));
+    let revision = u32_at(0)? & 0xffff;
+    let (virt_base, phys_base, mem_size) = (u32_at(4)?, u32_at(8)?, u32_at(12)?);
+    let (devtree, size) = (u32_at(48)?, u32_at(52)?);
+    if revision != 1 || !(8..=adt::LIMIT as u64).contains(&size) || devtree < virt_base {
+        return None;
+    }
+    let start = devtree - virt_base + phys_base;
+    (start + size <= phys_base + mem_size).then_some((start, size as usize))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +171,28 @@ mod tests {
         assert_eq!(tree_at(&args(2, virt, phys, 2 << 30, virt - 1, 0x40000)), None);
         assert_eq!(tree_at(&args(0, virt, phys, 2 << 30, virt + 0x100_0000, 0x40000)), None);
         assert_eq!(tree_at(&[0; 20]), None);
+    }
+
+    /// A 32-bit iBoot's: found the same way, and neither layout is taken
+    /// for the other.
+    #[test]
+    fn a_32_bit_device_s_tree_is_found_too() {
+        let args32 = |mem: u32, devtree: u32, size: u32| {
+            let mut out = vec![0u8; BOOT_ARGS];
+            out[0..2].copy_from_slice(&1u16.to_le_bytes());
+            for (at, value) in [(4, 0x8000_0000u32), (8, 0x8000_0000), (12, mem), (48, devtree), (52, size)] {
+                out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            out[56..66].copy_from_slice(b"debug=0x8 ");
+            out
+        };
+        let found = args32(0x3ff0_0000, 0x80f0_0000, 0x1_2000);
+        assert_eq!((tree_at(&found), tree_at_32(&found)), (None, Some((0x80f0_0000, 0x1_2000))));
+        assert_eq!(tree_at_32(&args32(0x10_0000, 0x80f0_0000, 0x1_2000)), None, "outside memory");
+        assert_eq!(tree_at_32(&args32(0x3ff0_0000, 0x7000_0000, 0x1_2000)), None, "below the base");
+        let (virt, phys) = (0xffff_fff0_0000_0000, 0x8_0000_0000);
+        assert_eq!(tree_at_32(&args(2, virt, phys, 2 << 30, virt + 0x100_0000, 0x40000)), None);
+        assert_eq!(tree_at_32(&[0; 20]), None);
     }
 
     fn usb(mode: Mode) -> Device {

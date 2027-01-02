@@ -24,6 +24,7 @@ fn ipad() -> Device {
             ],
             boot: vec![Start::Ibss, Start::Palera1n, Start::Checkra1n],
             kdfu: false,
+            from_dfu: false,
         },
         arm: false,
         a11: false,
@@ -40,13 +41,13 @@ fn a11() -> Device {
 /// An iPad Pro 11-inch (A12X): only the resize app gets in, only iBSS
 /// starts it, from pwned DFU mode. `os`: what it runs.
 fn j317(os: &str) -> Device {
-    let routes = Routes { access: vec![Access { named: false, helper: Helper::Dopamine, versions: vec![(v("15.0"), Some(v("18.7.1"))), (v("26.0"), Some(v("26.0.1")))] }], boot: vec![Start::Ibss], kdfu: false };
+    let routes = Routes { access: vec![Access { named: false, helper: Helper::Dopamine, versions: vec![(v("15.0"), Some(v("18.7.1"))), (v("26.0"), Some(v("26.0.1")))] }], boot: vec![Start::Ibss], kdfu: false, from_dfu: false };
     Device { id: DeviceId("0x317".into()), board: "j317".into(), name: "iPad Pro (11-inch)".into(), model: Model::IpadNoHome, os: OsVersion::Exact(v(os)), routes, ..ipad() }
 }
 
 /// An iPhone 4s: 32-bit, no helper, started by iBSS, kDFU from its own iOS.
 fn phone32() -> Device {
-    let routes = Routes { access: Vec::new(), boot: vec![Start::Ibss], kdfu: true };
+    let routes = Routes { access: Vec::new(), boot: vec![Start::Ibss], kdfu: true, from_dfu: false };
     Device { id: DeviceId("0x4594".into()), board: "n94".into(), name: "iPhone 4s".into(), model: Model::IphoneHome, os: OsVersion::Exact(v("9.3.6")), routes, arm: true, ..ipad() }
 }
 
@@ -60,7 +61,7 @@ fn galaxy() -> Device {
 
 /// The terminal's options, as its install sets them.
 fn terminal() -> Options {
-    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Options::default() }
+    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Options::default() }
 }
 
 fn release() -> ReleaseInfo {
@@ -75,13 +76,16 @@ fn found(device: Device, mode: UsbMode) -> Flow {
     flow
 }
 
-/// Which rows can be taken, in the question's order; None: not asked.
+/// Which rows can be taken: split, erase, disk file, existing partitions;
+/// None: not asked.
 fn can(flow: &Flow) -> Option<[bool; 4]> {
     let rows = flow.storage_choices(App::Installer)?;
     assert_eq!(rows.iter().map(|row| row.value).collect::<Vec<_>>(), rules::STORAGE, "the same rows in the same order");
-    let first = rows.iter().position(|row| row.available);
-    assert_eq!(rows.iter().position(|row| row.selected), first, "the first that can be taken is lit");
-    Some([rows[0].available, rows[1].available, rows[2].available, rows[3].available])
+    use rules::Storage::*;
+    let can = [Split, Erase, DiskFile, Skip].map(|value| rows.iter().any(|row| row.value == value && row.available));
+    let first = [Split, Erase, DiskFile, Skip].into_iter().zip(can).find(|(_, can)| *can).map(|(value, _)| value);
+    assert_eq!(rows.iter().find(|row| row.selected).map(|row| row.value), first, "the first that can be taken is lit, the existing partitions last");
+    Some(can)
 }
 
 fn steps(mut flow: Flow, events: Vec<Event>) -> (Flow, Vec<Effect>) {
@@ -553,6 +557,21 @@ fn a_kept_failure_is_never_given_to_another_device() {
     assert!(flow.after_system.is_none() && flow.install_problem.is_none());
 }
 
+/// A blink of the cable while the list is up: what the install system said
+/// is dropped with the device, and what its worker says again as it is back
+/// goes on from there.
+#[test]
+fn a_reading_said_again_after_a_blink_goes_on() {
+    let a = phone32();
+    let read = || Event::EnvRead { device: phone32().id, layout: Layout { total_gb: 32, ipados_gb: 0, ipados_used_gb: 0, ipados_floor_gb: 0, exact: None, snapshot: None, outside: vec![], goes: None, outside_bytes: 0, stays: vec![] } };
+    let attached = || Event::Attached { device: phone32(), mode: UsbMode::Install };
+    let flow = Flow { options: terminal(), asks_system: true, ..Flow::new() };
+    let (flow, _) = steps(flow, vec![Event::Started, attached(), Event::Systems(listed()), read()]);
+    assert!(flow.after_system.is_some(), "{:?}", flow.state);
+    let (flow, _) = steps(flow, vec![Event::Detached { id: a.id.clone() }, attached(), read(), Event::Continue, Event::Release(release())]);
+    assert!(matches!(&flow.state, State::CreateAccount { env: Some(_), .. }), "{:?}", flow.state);
+}
+
 /// Review 3: a storage that is read after all is no longer unreadable,
 /// and one said unreadable in a state that asks nothing greys nothing.
 #[test]
@@ -653,4 +672,305 @@ fn after_the_disk_file_no_approval_ever_names_the_internal_storage() {
     device_install.state = State::CreateAccount { device: ipad(), account: account(), env: None, erase_approved: false, slow: false };
     let (flow, _) = steps(device_install, vec![Event::DiskRead { device: ipad().id, layout: internal(&ipad()) }]);
     assert!(matches!(flow.state, State::CreateAccount { env: None, .. }), "{:?}", flow.state);
+}
+
+/// An iPhone 4s in pwned DFU mode (by its owner's Pico) that is split before
+/// the install: the ramdisk starts from there, as `orchard resize` starts
+/// it. It was asked to be restarted into iOS, where nothing of ours gets it
+/// back from.
+#[test]
+fn a_32_bit_phone_in_pwned_dfu_mode_is_split_from_there() {
+    let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] };
+    // DFU mode doesn't say which iOS is on it.
+    let phone = || Device { os: OsVersion::Unknown, routes: Routes { access: vec![ramdisk.clone()], ..phone32().routes }, ..phone32() };
+    let flow = found(phone(), UsbMode::PwnedDfu);
+    assert_eq!(can(&flow), Some([true, false, true, true]));
+    // The terminal's choice of the route, then the way on.
+    let chosen = Options { helper: Some(Helper::Ramdisk), ..flow.options.clone() };
+    let (flow, effects) = steps(flow, vec![Event::SetOptions(chosen), Event::OptionsDone, Event::MakeRoom]);
+    assert!(matches!(flow.state, State::WaitingForIpados { .. }), "{:?}", flow.state);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::RestartIpad | Effect::EnterRecovery(_))), "{effects:#?}");
+    // With its ramdisk there it starts at once.
+    let ready = || [Event::AssetReady(Asset::Palera1n), Event::AssetReady(Asset::Ramdisk)];
+    let split = || [Event::IpadosReady { layout: super::tests::fresh() }, Event::Approve(true), Event::Continue, Event::SplitFinished { ok: true }, Event::Continue];
+    let ios = || Device { os: OsVersion::Exact(v("9.3.6")), ..phone() };
+    let gone = || Event::Detached { id: phone().id };
+    let (flow, effects) = steps(found(phone(), UsbMode::PwnedDfu), ready().into_iter().chain([Event::MakeRoom]).collect());
+    assert!(effects.contains(&Effect::BootIpadosWithOverlay(phone().id)), "{effects:#?}");
+    // A start that fails asks for pwned DFU mode again.
+    let (failed, _) = steps(flow.clone(), vec![Event::ChainFailed("no answer".into())]);
+    assert!(matches!(failed.state, State::WaitPwned { why: Again::RetryPrepare, .. }), "{:?}", failed.state);
+    // Split: it restarts into iOS, and the board takes it from there. No
+    // kDFU, no recovery mode.
+    let (flow, effects) = steps(flow, split().to_vec());
+    assert!(effects.contains(&Effect::RestartIpad) && matches!(flow.state, State::WaitPwned { why: Again::Install, restarting: true, .. }), "{:?}", flow.state);
+    let (flow, effects) = steps(flow, vec![gone(), Event::Attached { device: ios(), mode: UsbMode::Normal }]);
+    assert!(effects.is_empty() && matches!(flow.state, State::WaitPwned { failed: 0, left: false, restarting: false, .. }), "{:?}", flow.state);
+    let (_, effects) = steps(flow, vec![gone(), Event::Attached { device: phone(), mode: UsbMode::PwnedDfu }]);
+    assert!(effects.contains(&Effect::BootInstallEnv(phone().id)), "{effects:#?}");
+    // From its jailbroken iOS through kDFU: the same way again, by itself.
+    let (flow, _) = steps(found(ios(), UsbMode::Normal), ready().into_iter().chain([Event::Continue]).collect());
+    assert!(matches!(flow.state, State::EnteringKdfu { why: Again::Prepare, .. }), "{:?}", flow.state);
+    let there = [Event::KdfuLaunched, gone(), Event::Attached { device: phone(), mode: UsbMode::PwnedDfu }];
+    let (flow, _) = steps(flow, there.into_iter().chain(split()).collect());
+    let (flow, effects) = steps(flow, vec![gone(), Event::Attached { device: ios(), mode: UsbMode::Normal }]);
+    assert!(matches!(flow.state, State::EnteringKdfu { why: Again::Install, .. }), "{:?}", flow.state);
+    assert!(effects.contains(&Effect::EnterKdfu { id: phone().id, password: None }), "{effects:#?}");
+}
+
+/// The ramdisk route's device, found in `mode`, with the route chosen as
+/// the terminal chooses it, its files there, and "Split storage" answered:
+/// the flow as it waits for the ramdisk.
+fn ramdisk_started(options: Options, device: &Device, mode: UsbMode) -> Flow {
+    // (From DFU mode it is the way on; from pwned DFU mode, "Split storage".)
+    let go = if mode == UsbMode::Dfu { Event::Continue } else { Event::MakeRoom };
+    let flow = Flow { options, release: Some(release()), ..Flow::new() };
+    let chosen = Options { helper: Some(Helper::Ramdisk), ..flow.options.clone() };
+    let events = vec![
+        Event::Attached { device: device.clone(), mode },
+        Event::AssetReady(Asset::Palera1n),
+        Event::AssetReady(Asset::Ramdisk),
+        Event::SetOptions(chosen),
+        Event::OptionsDone,
+        go,
+    ];
+    let (flow, effects) = steps(flow, events);
+    assert!(effects.contains(&Effect::BootIpadosWithOverlay(device.id.clone())), "{effects:#?}");
+    assert!(matches!(flow.state, State::WaitingForIpados { .. }), "{:?}", flow.state);
+    flow
+}
+
+/// What USB and the ramdisk said in the run of 2027-01-02 (an iPhone 4s in
+/// pwned DFU mode, `orchard install`, "Split storage"): gone as the iBSS
+/// starts, the iBEC in recovery mode, gone again, the ramdisk's program
+/// with the storage, and then USB's sighting of the ramdisk, which lists
+/// like the device running iOS. `check`: what the split check of that
+/// sighting says, which finds no helper where it looks.
+fn ramdisk_comes_up(device: &Device, check: SplitCheck) -> Vec<Event> {
+    let gone = || Event::Detached { id: device.id.clone() };
+    vec![
+        gone(),
+        Event::Attached { device: device.clone(), mode: UsbMode::Recovery },
+        gone(),
+        Event::IpadosReady { layout: super::tests::fresh() },
+        Event::Attached { device: device.clone(), mode: UsbMode::Normal },
+        Event::SplitChecked(check),
+    ]
+}
+
+/// The 4s of that run: the ramdisk is its only way in, DFU mode doesn't say
+/// which iOS is on it.
+fn phone32_ramdisk() -> Device {
+    let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] };
+    Device { os: OsVersion::Unknown, routes: Routes { access: vec![ramdisk], ..phone32().routes }, ..phone32() }
+}
+
+/// The terminal's install, and `orchard resize --ramdisk`.
+fn install_and_resize() -> [Options; 2] {
+    let install = Options { reconnects: true, picks_device: true, quiet_fetches: true, ..terminal() };
+    let resize = Options {
+        helper: Some(Helper::Ramdisk),
+        only_room: true,
+        wait_for_start: true,
+        restart_linux: true,
+        asks_linux_password: true,
+        asks_passcode_history: true,
+        leaves_recovery: true,
+        reconnects: true,
+        picks_device: true,
+        quiet_fetches: true,
+        ..Options::default()
+    };
+    [install, resize]
+}
+
+const NO_HELPER: [SplitCheck; 2] = [SplitCheck::Unknown { helper: false }, SplitCheck::Clear { helper: false }];
+
+/// The size of the split stays asked while the ramdisk that read the
+/// storage answers: USB showing it (it lists like the device running iOS,
+/// after its program answered) and a split check that finds no helper on
+/// it take nothing away. The question ended by itself 0.1 s after that
+/// sighting ("Storage: left"), back at "Where to install".
+#[test]
+fn the_storage_question_stays_when_usb_shows_the_ramdisk_that_answered() {
+    for options in install_and_resize() {
+        for check in NO_HELPER {
+            // The 32-bit phone from pwned DFU mode, and a 64-bit iPad from DFU mode.
+            let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] };
+            let ipad = Device { routes: Routes { access: vec![ramdisk], ..ipad().routes }, ..ipad() };
+            for (device, mode) in [(phone32_ramdisk(), UsbMode::PwnedDfu), (ipad, UsbMode::Dfu)] {
+                let flow = ramdisk_started(options.clone(), &device, mode);
+                let (flow, effects) = steps(flow, ramdisk_comes_up(&device, check.clone()));
+                assert!(matches!(flow.state, State::ChooseSplit { .. }), "{} {check:?}: {:?}", device.board, flow.state);
+                assert!(effects.is_empty(), "{effects:#?}");
+            }
+        }
+    }
+}
+
+/// With the ramdisk running and its storage read, the split goes on in it:
+/// nothing asks for pwned DFU mode again. "Split storage", answered a
+/// second time in that run, did ("Put your iPhone in pwned DFU mode with
+/// your board", the phone answering in the ramdisk all the while).
+#[test]
+fn a_running_ramdisk_is_split_and_never_sent_to_pwned_dfu_mode_again() {
+    for options in install_and_resize() {
+        let phone = phone32_ramdisk();
+        let flow = ramdisk_started(options, &phone, UsbMode::PwnedDfu);
+        let (mut flow, _) = steps(flow, ramdisk_comes_up(&phone, SplitCheck::Unknown { helper: false }));
+        // What the terminal sent for "Split storage" then.
+        for event in [Event::MakeRoom, Event::Continue] {
+            let (next, effects) = steps(flow, vec![event]);
+            assert!(!matches!(next.state, State::WaitPwned { .. } | State::EnteringKdfu { .. } | State::DfuAgain { .. }), "{:?}", next.state);
+            assert!(effects.is_empty(), "{effects:#?}");
+            flow = next;
+        }
+        let (flow, effects) = steps(flow, vec![Event::Approve(true), Event::Continue]);
+        assert!(matches!(flow.state, State::Splitting { .. }), "{:?}", flow.state);
+        assert!(effects.iter().any(|e| matches!(e, Effect::StartSplit { .. } | Effect::Resize { .. })), "{effects:#?}");
+    }
+}
+
+/// A device that left its helper at the split screen (restarted into its
+/// own system) is found again, whichever is said first: that the helper
+/// stopped answering, or that none was found on the device.
+#[test]
+fn a_device_that_left_its_helper_at_the_split_is_found_again() {
+    let [install, _] = install_and_resize();
+    let phone = phone32_ramdisk();
+    let at_split = || steps(ramdisk_started(install.clone(), &phone, UsbMode::PwnedDfu), ramdisk_comes_up(&phone, SplitCheck::Unknown { helper: false })).0;
+    let back = [Event::Detached { id: phone.id.clone() }, Event::Attached { device: phone.clone(), mode: UsbMode::Normal }];
+    for check in NO_HELPER {
+        let lost_first = [Event::CompanionLost].into_iter().chain(back.clone()).chain([Event::SplitChecked(check.clone())]);
+        let (flow, _) = steps(at_split(), lost_first.collect());
+        assert!(matches!(flow.state, State::Found { mode: UsbMode::Normal, .. }), "{check:?}: {:?}", flow.state);
+        let lost_last = back.clone().into_iter().chain([Event::SplitChecked(check.clone()), Event::CompanionLost]);
+        let (flow, _) = steps(at_split(), lost_last.collect());
+        assert!(matches!(flow.state, State::Found { mode: UsbMode::Normal, .. }), "{check:?}: {:?}", flow.state);
+    }
+    // A helper that was found is left alone, answering or not.
+    let (flow, _) = steps(at_split(), back.into_iter().chain([Event::SplitChecked(SplitCheck::Unknown { helper: true }), Event::CompanionLost]).collect());
+    assert!(matches!(flow.state, State::ChooseSplit { .. }), "{:?}", flow.state);
+}
+
+/// The storage of the iPhone 4s of 2027-01-02 as its ramdisk read it: iOS's
+/// Data (14.3 GB of the 29.2 GB it shares with what is behind it) and,
+/// where an older install was on it, that one's Linux and Boot.
+fn phone32_storage(installed: bool) -> Layout {
+    let exact = Exact { total: 29_232_013_312, ipados: 14_260_633_600, used: 2_719_772_672, floor: 3_355_443_200 };
+    let old = |name: &str, gb| Partition { name: name.into(), filesystem: "Linux".into(), gb };
+    Layout {
+        total_gb: 29,
+        ipados_gb: 14,
+        ipados_used_gb: 3,
+        ipados_floor_gb: 4,
+        exact: Some(exact),
+        snapshot: None,
+        outside: if installed { vec![old("Linux", 14), old("Boot", 1)] } else { Vec::new() },
+        outside_bytes: exact.total - exact.ipados,
+        goes: None,
+        stays: vec![],
+    }
+}
+
+/// The same storage as the install system read it after the split to 8 GB
+/// ("disk 32.0 GB (lwvm), partitions [2 Data iOS 8.0 GB, 3 Linux ours
+/// 21.2 GB, 1 System iOS 2.5 GB], outside iOS 21.5 GB"): iOS counts with
+/// its System, and the room is one Linux entry, of which the system gets
+/// all but the boot partition (512 MiB). `outside`: what is after iOS,
+/// the entry first.
+fn phone32_split(outside: Vec<(&str, u32)>) -> Layout {
+    let outside: Vec<Partition> = outside.into_iter().map(|(name, gb)| Partition { name: name.into(), filesystem: "unknown".into(), gb }).collect();
+    let entry = u64::from(outside[0].gb) * 1_000_000_000 + 200_000_000;
+    Layout {
+        total_gb: 32,
+        ipados_gb: 10,
+        ipados_used_gb: 0,
+        ipados_floor_gb: 0,
+        exact: None,
+        snapshot: None,
+        outside,
+        outside_bytes: 21_500_000_000,
+        goes: Some(Goes { bytes: entry - (512 << 20), replaces: Some(0), boot: None }),
+        stays: vec![],
+    }
+}
+
+/// The run of 2027-01-02 up to the install system's reading: the ramdisk
+/// started on `device` found in `mode`, the storage read, the own system
+/// resized to `ipados` bytes with what that erases approved, the device
+/// back in the mode the install starts from, and the install system started.
+fn split_then_install_system(device: &Device, mode: UsbMode, storage: Layout, ipados: u64) -> Flow {
+    let [install, _] = install_and_resize();
+    let flow = ramdisk_started(install, device, mode);
+    let gone = || Event::Detached { id: device.id.clone() };
+    let mut up = ramdisk_comes_up(device, SplitCheck::Unknown { helper: false });
+    up.retain(|event| !matches!(event, Event::IpadosReady { .. }));
+    up.insert(3, Event::IpadosReady { layout: storage.clone() });
+    let (flow, _) = steps(flow, up);
+    // The size, and Continue: once more where it names what it erases.
+    let (mut flow, mut effects) = steps(flow, vec![Event::SetIpadosBytes(ipados), Event::Approve(true), Event::Continue]);
+    if !storage.outside.is_empty() {
+        assert!(effects.is_empty() && flow.confirming_split, "{:?}", flow.state);
+        (flow, effects) = steps(flow, vec![Event::Continue]);
+    }
+    assert_eq!(effects, vec![Effect::Resize { ipados_bytes: ipados }]);
+    let (flow, _) = steps(flow, vec![Event::SplitFinished { ok: true }, Event::Continue, gone(), Event::Attached { device: device.clone(), mode }]);
+    assert!(matches!(flow.state, State::CreateAccount { env: None, .. }) && flow.agreed.is_some(), "{:?}", flow.state);
+    flow
+}
+
+/// The split this run was approved for and carried out is where the
+/// system goes: the install system's reading of exactly that is not asked
+/// about again, and nothing is said to have changed. On a disk without
+/// free space (LwVM) the split leaves its room as one Linux entry, which
+/// the install replaces, and iOS reads 2 GB larger there than it was
+/// resized to (its System counts too): the 4s was told "The storage has
+/// changed since you approved this" and asked to approve erasing
+/// "Linux (21 GB)", the room it had just approved.
+#[test]
+fn the_room_a_split_made_is_not_asked_about_again() {
+    let phone = phone32_ramdisk();
+    for installed in [true, false] {
+        let flow = split_then_install_system(&phone, UsbMode::PwnedDfu, phone32_storage(installed), 8_000_000_000);
+        assert_eq!(flow.agreed.as_ref().map(|a| &a.agreed), Some(&agreed::Agreed::Made { ipados_gb: 8, room: 21_232_013_312 }));
+        let read = phone32_split(vec![("Linux", 21)]);
+        let (flow, _) = steps(flow, vec![Event::EnvRead { device: phone.id.clone(), layout: read.clone() }]);
+        assert!(flow.agreed_holds && !flow.storage_changed, "old install {installed}: {:?}", flow.state);
+        // Its erasing is approved with the split, for that reading alone.
+        assert!(matches!(flow.state, State::CreateAccount { env: Some(_), erase_approved: true, .. }), "{:?}", flow.state);
+        assert!(flow.write_waiting || flow.approval.as_deref().and_then(|a| a.place.as_ref()) == Some(&read), "{:?}", flow.approval);
+    }
+    // A 64-bit iPad through the ramdisk: the room is free space there.
+    let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] };
+    let ipad = Device { routes: Routes { access: vec![ramdisk], ..ipad().routes }, ..ipad() };
+    let flow = split_then_install_system(&ipad, UsbMode::Dfu, super::tests::fresh(), 64_000_000_000);
+    let read = Layout { total_gb: 128, ipados_gb: 64, goes: Some(Goes { bytes: 64_000_000_000 - (512 << 20), replaces: None, boot: None }), outside: Vec::new(), outside_bytes: 64_000_000_000, exact: None, ..super::tests::fresh() };
+    let (flow, _) = steps(flow, vec![Event::EnvRead { device: ipad.id.clone(), layout: read }]);
+    assert!(flow.agreed_holds && !flow.storage_changed, "{:?}", flow.state);
+    assert!(matches!(flow.state, State::CreateAccount { env: Some(_), erase_approved: false, .. }), "{:?}", flow.state);
+}
+
+/// Any other storage than the split was to produce is said and asked
+/// about, with nothing of it approved: a partition beside the room, a
+/// Linux entry of another size than the room, the room kept with the
+/// system beside it, or something erased where the room is free space.
+#[test]
+fn another_storage_than_the_split_made_is_asked_about() {
+    let phone = phone32_ramdisk();
+    let flow = split_then_install_system(&phone, UsbMode::PwnedDfu, phone32_storage(true), 8_000_000_000);
+    let beside = Layout { goes: Some(Goes { bytes: 20_000_000_000, replaces: None, boot: None }), ..phone32_split(vec![("Linux", 21)]) };
+    let others = [
+        ("a partition nobody made appeared", phone32_split(vec![("Linux", 21), ("Data", 2)])),
+        ("a boot partition nobody made appeared", phone32_split(vec![("Linux", 21), ("Boot", 1)])),
+        ("the old install's entry, not the room", phone32_split(vec![("Linux", 14)])),
+        ("more than the room", phone32_split(vec![("Linux", 23)])),
+        ("the entry would stay", beside),
+    ];
+    for (what, read) in others {
+        let (asked, effects) = steps(flow.clone(), vec![Event::EnvRead { device: phone.id.clone(), layout: read }]);
+        assert!(!asked.agreed_holds && asked.storage_changed && asked.agreed.is_none(), "{what}: {:?}", asked.state);
+        assert!(!matches!(asked.state, State::CreateAccount { erase_approved: true, .. }), "{what}: {:?}", asked.state);
+        assert!(!effects.iter().any(|e| matches!(e, Effect::PrepareInstall | Effect::StartInstall(_))), "{what}: {effects:#?}");
+    }
 }

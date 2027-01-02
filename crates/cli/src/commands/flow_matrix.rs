@@ -6,7 +6,7 @@ use orchard_flow::recovery::{Phase, Run};
 use orchard_flow::{step, Again, Effect, Layout, Link, Options, SplitRecord};
 
 fn opts() -> Options {
-    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Default::default() }
+    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Default::default() }
 }
 
 fn dev() -> Device {
@@ -262,7 +262,7 @@ fn replacing_a_disk_file_takes_the_word() {
     flow.disk_exists = Some("/tmp/omarchy-a.img".into());
     let local = Local::default();
     let asked = view(&flow, &program, &local);
-    assert!(matches!(&asked.ask, Ask::Select { title, .. } if title == "This disk file is there already"), "{asked:?}");
+    assert!(matches!(&asked.ask, Ask::Select { title, .. } if title == "This disk file already exists"), "{asked:?}");
     // "Another file beside it" needs nothing more.
     assert_eq!(act(&flow, &program, &local, &asked, Answer::Row(0)).clash, Some(Clash::Another));
     // "Replace it": nothing is answered yet.
@@ -464,7 +464,7 @@ fn walked_with(release: &dyn Fn(&mut orchard_flow::ReleaseInfo), ends: EndsAt, d
                     ("RecoveryFailed".into(), vec![Event::RecoveryFailed("locked".into())]),
                     ("LockRefused".into(), vec![Event::LockRefused(Some("held by orchard load\nWait".into()))]),
                     ("Usbmuxd".into(), vec![Event::Usbmuxd(Some(orchard_flow::Usbmuxd { installed: true, command: None }))]),
-                    ("Others".into(), vec![Event::Others(vec![orchard_flow::Other { name: "iPhone X".into(), mode: "ios".into(), held_by: None }])]),
+                    ("Others".into(), vec![Event::Others(vec![orchard_flow::Other { name: "iPhone X".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }])]),
                 ];
                 for mode in [Normal, Recovery, Dfu, PwnedDfu, Install, Installed, Pongo, M1n1] {
                     events.push((format!("Attached({mode:?})"), vec![Event::Attached { device: dev(), mode }]));

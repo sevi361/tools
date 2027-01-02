@@ -169,13 +169,28 @@ fn kloader() -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// What kDFU is entered for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    /// m1n1 follows, for this use.
+    M1n1(crate::ibss::ArmUse),
+    /// Apple's restore system follows, with the resize in it: no m1n1 is
+    /// chosen, and the iBSS is the restore system's firmware's, as the
+    /// iBEC sent after it is.
+    Ramdisk,
+}
+
 /// The board's patched iBSS for kloader: `fw build`'s `ibss.raw` (the
-/// decrypted iBSS with the chain's patches, signature checks off).
-pub fn ibss(executor: &Executor, board: &str) -> Result<Vec<u8>> {
+/// decrypted iBSS with the chain's patches, signature checks off), of the
+/// firmware that what follows (`after`) starts from.
+pub fn ibss(executor: &Executor, board: &str, after: After) -> Result<Vec<u8>> {
     let catalog = Catalog::open(&executor.data()?)?;
     let board = catalog.board(board)?;
     let store = Store::open(Some(executor.cache()))?;
-    let plan = boot_firmware::Plan::new(&catalog, &board, Some("iboot"))?;
+    let plan = match after {
+        After::M1n1(_) => boot_firmware::Plan::new(&catalog, &board, Some("iboot"))?,
+        After::Ramdisk => boot_firmware::Plan::restore(&catalog, &board)?,
+    };
     let images = plan.images(&board, &store, &Boot { chain: Some("iboot"), keys: None, im4m: None })?;
     let raw = pack::file(&images, "ibss.raw")?.to_vec();
     if !is_raw_arm_image(&raw) {
@@ -360,6 +375,32 @@ impl Ssh {
         Ssh::wait(command, stdin, most)
     }
 
+    /// What `script` prints, byte for byte.
+    fn bytes(&self, script: &str, most: Duration) -> Result<Vec<u8>> {
+        let mut command = self.command();
+        command.arg(script);
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut out = child.stdout.take().expect("piped");
+        let reader = std::thread::spawn(move || {
+            let mut data = Vec::new();
+            out.read_to_end(&mut data).map(|_| data)
+        });
+        let until = Instant::now() + most;
+        let done = loop {
+            match child.try_wait()? {
+                Some(status) => break status.success(),
+                None if Instant::now() > until => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        let data = reader.join().map_err(|_| fail("reading from the device ended early"))??;
+        done.then_some(data).ok_or_else(|| fail("the device could not send them"))
+    }
+
     fn must(&self, script: &str, what: &str, stdin: Option<&[u8]>) -> Result<()> {
         let ran = self.sh(script, stdin, Duration::from_secs(120))?;
         match ran.code {
@@ -491,7 +532,7 @@ fn make_room(ssh: &Ssh, say: &dyn Fn(&str)) -> Result<()> {
             if json_field(&verified.stdout, "matches").as_deref() != Some("true") {
                 return Err(fail(format!("iOS's shrunk Data does not check out: {}", verified.stdout.trim())));
             }
-            orchard_formats::lwvm::allow_n42_release(true);
+            confirmed(ssh)?;
             say("iOS's Data is 3 GiB already (iOS checked it)");
             return Ok(());
         }
@@ -514,28 +555,44 @@ fn make_room(ssh: &Ssh, say: &dyn Fn(&str)) -> Result<()> {
     if json_field(&verified.stdout, "matches").as_deref() != Some("true") {
         return Err(fail(format!("the shrunk Data filesystem does not check out: {}", verified.stdout.trim())));
     }
-    orchard_formats::lwvm::allow_n42_release(true);
+    confirmed(ssh)?;
     say("iOS's Data is 3 GiB");
     Ok(())
 }
 
-pub fn enter(executor: &Executor, udid: &str, board: &str, ecid: &str, purpose: crate::ibss::ArmUse, password: Option<String>, say: &dyn Fn(&str)) -> Outcome {
-    match run(executor, udid, board, ecid, purpose, password, say) {
+/// Notes the partition table whose Data iOS has just checked: only that one
+/// may the install cut to 3 GiB.
+fn confirmed(ssh: &Ssh) -> Result<()> {
+    let read = ssh.bytes(&format!("{RESIZE_REMOTE} headers"), Duration::from_secs(120))?;
+    let (Some(table), Some(copy)) = (read.get(..4096), read.get(4096..8192)) else {
+        return Err(fail("the partition table could not be read"));
+    };
+    orchard_formats::lwvm::parse(table, copy, None).map_err(|e| fail(format!("the partition table: {e}")))?;
+    orchard_formats::lwvm::allow_n42_release(Some(table));
+    Ok(())
+}
+
+pub fn enter(executor: &Executor, udid: &str, board: &str, ecid: &str, after: After, password: Option<String>, say: &dyn Fn(&str)) -> Outcome {
+    match run(executor, udid, board, ecid, after, password, say) {
         Ok(outcome) => outcome,
         Err(e) => Outcome::Failed(e.to_string()),
     }
 }
 
-fn run(executor: &Executor, udid: &str, board: &str, ecid: &str, purpose: crate::ibss::ArmUse, password: Option<String>, say: &dyn Fn(&str)) -> Result<Outcome> {
+fn run(executor: &Executor, udid: &str, board: &str, ecid: &str, after: After, password: Option<String>, say: &dyn Fn(&str)) -> Result<Outcome> {
+    // What iOS confirmed before was for that try.
+    orchard_formats::lwvm::allow_n42_release(None);
     say("Preparing the patched iBSS");
-    let ibss = ibss(executor, board)?;
+    let ibss = ibss(executor, board, after)?;
     // The m1n1 that follows kDFU, while the phone is still in iOS: without
     // one that starts on the board (and, for a launch, starts the installed
     // system) the phone would only wait in kDFU or m1n1.
-    say("Choosing m1n1");
-    crate::ibss::arm_m1n1_ready(executor, board, Some(ecid), purpose)?;
-    if let Some(from) = crate::ibss::chosen_m1n1() {
-        say(&format!("m1n1: {from}"));
+    if let After::M1n1(purpose) = after {
+        say("Choosing m1n1");
+        crate::ibss::arm_m1n1_ready(executor, board, Some(ecid), purpose)?;
+        if let Some(from) = crate::ibss::chosen_m1n1() {
+            say(&format!("m1n1: {from}"));
+        }
     }
     let kloader = kloader()?;
 

@@ -221,6 +221,7 @@ impl<'a> Open<'a> {
                 }
                 changed
             }
+            (Kind::List(list), Ask::List { rows, asks, .. }) => list.now(rows, asks),
             (Kind::Form { form, .. }, Ask::Account { needs, .. }) => form.needs(needs.clone()),
             // Not taken: typed anew, with why.
             (Kind::Line { sent: true, tried, .. }, Ask::Line { busy: true, .. }) => {
@@ -460,9 +461,9 @@ pub struct Loop<'a> {
     clash: Option<Sender<Clash>>,
     /// The step that is voiced, and since when.
     since: (String, Instant),
-    /// The question whose answer went to the flow, and when: it doesn't
-    /// open again on the flow as it was before that answer reached it.
-    answered: Option<(String, Instant)>,
+    /// The answers given so far. Nothing is asked on a flow that hasn't
+    /// heard the last of them yet ([`Event::Told`]).
+    answers: u64,
 }
 
 impl<'a> Loop<'a> {
@@ -485,7 +486,7 @@ impl<'a> Loop<'a> {
             warned: false,
             ending: None,
             clash,
-            answered: None,
+            answers: 0,
             since: (String::new(), Instant::now()),
         }
     }
@@ -494,17 +495,12 @@ impl<'a> Loop<'a> {
         let _ = self.events.send(event);
     }
 
-    /// Whether `step` is the question that was just answered, on a flow
-    /// the answer hasn't reached yet (for at most two seconds: an answer
-    /// the flow ignores leaves the question as it was).
-    fn settling(&mut self, step: &Step) -> bool {
-        match &self.answered {
-            Some((key, since)) if *key == step.key && since.elapsed() < Duration::from_secs(2) => true,
-            _ => {
-                self.answered = None;
-                false
-            }
-        }
+    /// Whether the flow is still one from before the last answer: what it
+    /// would ask now is the question just answered, or one for the choice
+    /// before it. However long the driver takes: an answer the flow ignores
+    /// is asked again once it was heard.
+    fn settling(&self) -> bool {
+        self.flow.told < self.answers
     }
 
     /// The next flow that came, taken as the loop's; false: none did.
@@ -557,16 +553,24 @@ impl<'a> Loop<'a> {
     /// The step of the flow as it is.
     fn step(&mut self) -> Step {
         self.local.seconds = self.clock.1.elapsed().as_secs_f32();
-        let mut step = view(&self.flow, self.program, &self.local);
-        if step.clock != self.clock.0 {
-            self.clock = (step.clock.clone(), Instant::now());
-            self.local.seconds = 0.;
-            if let Some(name) = &step.clock {
-                self.began.entry(name.clone()).or_insert_with(Instant::now);
-            }
-            step = view(&self.flow, self.program, &self.local);
+        let step = view(&self.flow, self.program, &self.local);
+        if step.clock == self.clock.0 {
+            return step;
         }
-        step
+        // Another step, with a clock of its own: as it is when it begins.
+        let begins = view(&self.flow, self.program, &Local { seconds: 0., ..self.local.clone() });
+        // A wait whose time ran out: what comes after it has no clock, and
+        // counted from nothing it would be the wait again, for good. Its
+        // time stays run out, whatever the wait was for.
+        if self.clock.0.is_some() && begins.clock == self.clock.0 {
+            return step;
+        }
+        self.clock = (step.clock.clone(), Instant::now());
+        self.local.seconds = 0.;
+        if let Some(name) = &step.clock {
+            self.began.entry(name.clone()).or_insert_with(Instant::now);
+        }
+        begins
     }
 
     /// What `step` says is said, and what it sends is sent.
@@ -768,7 +772,7 @@ impl<'a> Loop<'a> {
                 }
                 1 | 2 => {}
                 // The third: stopped under the running system.
-                _ => return Ended::Failed(Error::new(Code::Refused, format!("{name} lost its disk while it ran"))),
+                _ => return Ended::Failed(Error::new(Code::Refused, format!("{name} lost the connection to its disk"))),
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -819,8 +823,9 @@ impl<'a> Loop<'a> {
             // Nobody is there to ask: what the flags leave open ends the run.
             if self.program.answers.script && step.ask != Ask::Nothing {
                 // Several devices are no question for a script: it names one.
-                if let State::Several { devices } = &self.flow.state {
-                    let error = Error::new(Code::Ambiguous, format!("{} iPhones or iPads are connected", devices.len())).hint(orchard_device::select::NAME_ONE);
+                let devices = self.flow.picks().len();
+                if step.id == flow_view::StepId::Device && devices > 0 {
+                    let error = Error::new(Code::Ambiguous, format!("{devices} iPhones or iPads are connected")).hint(orchard_device::select::NAME_ONE);
                     return self.end(End::Failed(error));
                 }
                 let what = match &step.ask {
@@ -841,9 +846,12 @@ impl<'a> Loop<'a> {
                     None => continue,
                 }
             }
-            // A question waits for the flow's answer to what was sent.
-            if step.ask != Ask::Nothing && self.settling(&step) {
-                std::thread::sleep(Duration::from_millis(10));
+            // A question waits until the flow has heard the last answer.
+            // (A key pressed meanwhile is for no question, least of all for
+            // the next one, which nobody has seen yet.)
+            if step.ask != Ask::Nothing && self.settling() {
+                let _ = self.ui.key(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
             let coloured = self.ui.coloured();
@@ -941,12 +949,13 @@ impl<'a> Loop<'a> {
                     orchard_cache::runlog::secret(typed);
                 }
                 let act = act(&self.flow, self.program, &self.local, &step, answer);
-                if !act.send.is_empty() {
-                    self.answered = Some((step.key.clone(), Instant::now()));
-                }
                 if let Some(end) = self.apply(act) {
                     return self.end(end);
                 }
+                // (Behind what was sent, and behind the rows that were lit
+                // on the way to the answer, each of which was sent too.)
+                self.answers += 1;
+                self.send(Event::Told(self.answers));
             }
         }
     }
@@ -1021,7 +1030,6 @@ pub fn installing(ui: &Ui, global: &crate::args::Global, args: &install::Install
         from_proxy: true,
         restart_linux: true,
         asks_linux_password: true,
-        recommend_named: true,
         asks_passcode_history: true,
         settles_storage: true,
         leaves_recovery: true,
@@ -1160,7 +1168,6 @@ pub fn launch(global: &crate::args::Global, args: &install::LaunchArgs) -> ExitC
             wait_for_start: true,
             restart_linux: install::restarts_linux(args),
             asks_linux_password: true,
-            recommend_named: true,
             asks_passcode_history: true,
             settles_storage: true,
             leaves_recovery: true,
@@ -1243,7 +1250,7 @@ pub fn dfu_enter(global: &crate::args::Global, wait: u64, demo: Option<crate::ar
         if let Some(case) = demo {
             demo_dfu(case);
         }
-        into_dfu(&ui, global, wait, demo.is_some())
+        into_dfu(&ui, global, wait, true, demo.is_some()).0
     })();
     if let Ended::Failed(error) = &ended {
         ui.failed(error);
@@ -1268,12 +1275,14 @@ pub fn play(ui: &Ui, program: &Program, options: driver::Options, wait: u64) -> 
 }
 
 /// The launcher's flow up to DFU mode, where nothing is started, in a
-/// frame that is there already.
-pub fn into_dfu(ui: &Ui, global: &crate::args::Global, wait: u64, demo: bool) -> Ended {
-    let options = orchard_flow::Options { stop_in_dfu: true, wait_for_start: true, restart_linux: true, asks_linux_password: true, leaves_recovery: true, reconnects: true, picks_device: true, quiet_fetches: true, ..Default::default() };
+/// frame that is there already; and the flow as it ended, which knows the
+/// device. A jailbroken 32-bit one goes into kDFU from its own iOS, unless
+/// `kloader` is off.
+pub fn into_dfu(ui: &Ui, global: &crate::args::Global, wait: u64, kloader: bool, demo: bool) -> (Ended, Flow) {
+    let options = orchard_flow::Options { stop_in_dfu: true, kloader, wait_for_start: true, restart_linux: true, asks_linux_password: true, leaves_recovery: true, reconnects: true, picks_device: true, quiet_fetches: true, ..Default::default() };
     let driver = install::driver_options(orchard_flow::App::Launcher, global, None, None, None, false, None, None, None, None, options);
     let program = Program { app: orchard_flow::App::Launcher, answers: flow_view::Answers::default(), ends: flow_view::EndsAt::Dfu, demo, ready: 0 };
-    play(ui, &program, driver, wait).0
+    play(ui, &program, driver, wait)
 }
 
 /// Why the driver didn't start, in the words the steps have for it.
@@ -1320,7 +1329,7 @@ mod tests {
         let mut options = driver::Options::new(app);
         options.asks_system = true;
         options.cache = std::env::temp_dir().join(format!("orchard-flow-loop-{}", std::process::id()));
-        options.flow_options = orchard_flow::Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, picks_device: true, quiet_fetches: true, ..Default::default() };
+        options.flow_options = orchard_flow::Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, picks_device: true, quiet_fetches: true, ..Default::default() };
         (program, options)
     }
 
@@ -1405,7 +1414,8 @@ mod tests {
     }
 
     pub(super) const DOWN: &str = "\x1b[B";
-    pub(super) const TO_DFU: [(&str, &str); 8] = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Split the storage", DOWN), ("● Erase iPadOS", DOWN), ("● A disk file on this computer", DOWN), ("● Skip this step", "\r"), ("Skip this step?", DOWN), ("● Skip", "\r")];
+    pub(super) const UP: &str = "\x1b[A";
+    pub(super) const TO_DFU: [(&str, &str); 7] = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Split storage", DOWN), ("● Erase iPadOS", DOWN), ("● Use existing partitions", "\r"), ("Use existing partitions?", DOWN), ("● Use them", "\r")];
 
     const ACCOUNT: [(&str, &str); 5] = [("◆  Password for the tablet user", "correct horse\r"), ("│  Repeat", "correct horse\r"), ("◆  Lock screen PIN", "123456\r"), ("│  Repeat", "123456\r"), ("◆  SSH", "\r")];
 
@@ -1415,7 +1425,7 @@ mod tests {
     #[test]
     fn the_32_bit_phone_is_asked_about_the_storage_with_its_rows_greyed() {
         let script = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
-        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● A disk file on this computer", DOWN), ("● Skip this step", "\r")].into_iter().chain(ACCOUNT).chain([("Enter install", "\r"), ("◆  Install Omarchy A?", "\r"), ("effect:StartInstall", "")]).collect();
+        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● kDFU", "\r"), ("● Install from host disk", UP), ("● Use existing partitions", "\r")].into_iter().chain(ACCOUNT).chain([("Enter install", "\r"), ("◆  Install Omarchy A?", "\r"), ("effect:StartInstall", "")]).collect();
         let played = plays_as(terminal(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
         // Taken as it is: into kDFU from its iOS, and the install on the
@@ -1423,7 +1433,7 @@ mod tests {
         let kdfu = at(&played.effects, |e| matches!(e, Effect::EnterKdfu { .. }));
         assert!(at(&played.effects, |e| matches!(e, Effect::BootInstallEnv(_))) > kdfu);
         assert!(!played.effects.contains(&Effect::UseDiskFile), "{:#?}", played.effects);
-        assert!(played.shown.iter().any(|row| row == "│  Skip this step"), "{:#?}", played.shown);
+        assert!(played.shown.iter().any(|row| row == "│  Use existing partitions"), "{:#?}", played.shown);
     }
 
     /// The question as the iPhone 5 has it: four rows, two greyed (on the
@@ -1431,17 +1441,17 @@ mod tests {
     #[test]
     fn the_32_bit_phones_question_shows_every_row() {
         let script = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
-        let played = plays_as(terminal(), &script, &[("◆  System", "\r"), ("◆  Version", "\r"), ("● A disk file on this computer", "")]);
+        let played = plays_as(terminal(), &script, &[("◆  System", "\r"), ("◆  Version", "\r"), ("● kDFU", "\r"), ("● Install from host disk", "")]);
         eprintln!("{}", played.shown.join("\n"));
-        let from = played.shown.iter().position(|row| row == "◆  Storage").expect("the question");
+        let from = played.shown.iter().position(|row| row == "◆  Where to install").expect("the question");
         let rows: Vec<&str> = played.shown[from + 1..from + 5].iter().map(String::as_str).collect();
         assert_eq!(
             rows,
             [
-                "│  · Split the storage              iOS gives up space for…",
-                "│  · Erase iOS                      everything on it goes",
-                "│  ● A disk file on this computer   iOS stays as it is",
-                "│  ○ Skip this step                 only if this iPhone ha…",
+                "│  ○ Split storage             not available",
+                "│  ○ Erase iOS                 not available",
+                "│  ○ Use existing partitions   if storage is already split",
+                "│  ● Install from host disk    iOS stays as it is",
             ]
         );
     }
@@ -1465,14 +1475,14 @@ mod tests {
     }
 
     /// `--demo=devices`: two devices on USB, the second known three
-    /// seconds after the first. Nothing is said or asked of the first
-    /// meanwhile; then the one question, with both, and no warning.
+    /// seconds after the first. The one question is there at once with
+    /// both, no warning, and the one that is still silent can be picked.
     #[test]
     fn two_devices_are_asked_about_once_and_the_first_is_not_taken_meanwhile() {
         let script = [("ORCHARD_DEMO_SECOND", "1")];
         // Picked: the run is the iPad's, and the phone is never mentioned
         // on the way to the install by the patched iBSS.
-        let steps: Vec<(&str, &str)> = [("Reading the connected devices", ""), ("◆  Device", DOWN), ("● iPad", "\r")].into_iter().chain(TO_DFU).chain([("◆  How to enter DFU mode", DOWN), ("● Buttons only", "\r"), ("1  Press Enter to start", "\r"), ("effect:BootInstallEnv", "")]).collect();
+        let steps: Vec<(&str, &str)> = [("◆  Device", ""), ("● iPad", "\r")].into_iter().chain(TO_DFU).chain([("◆  How to enter DFU mode", DOWN), ("● Buttons only", "\r"), ("1  Press Enter to start", "\r"), ("effect:BootInstallEnv", "")]).collect();
         let played = plays_as(terminal(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
         let shown = played.shown.join("\n");
@@ -1501,7 +1511,7 @@ mod tests {
         let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Erase Fire OS", "\r"), ("Put your Fire TV Stick in download mode", "")].into_iter().chain(ACCOUNT).chain([("Type erase to continue", "")]).collect();
         let played = plays_as(stick(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
-        let from = played.shown.iter().position(|row| row == "◇  Storage").expect("the question, answered");
+        let from = played.shown.iter().position(|row| row == "◇  Where to install").expect("the question, answered");
         assert_eq!(played.shown[from + 1], "│  Erase Fire OS");
         // Nothing was approved by the row: the word is still asked, and
         // nothing is written before it.
@@ -1512,7 +1522,7 @@ mod tests {
     #[test]
     fn the_stick_takes_a_disk_file_chosen_before_its_steps() {
         let script = [("ORCHARD_DEMO_DEVICE", "firetv")];
-        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Erase Fire OS", DOWN), ("● A disk file on this computer", "\r"), ("Put your Fire TV Stick in download mode", "")].into_iter().chain(ACCOUNT).chain([("end:Installed Omarchy A", "")]).collect();
+        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Erase Fire OS", DOWN), ("● Install from host disk", "\r"), ("Put your Fire TV Stick in download mode", "")].into_iter().chain(ACCOUNT).chain([("end:Installed Omarchy A", "")]).collect();
         let played = plays_as(stick(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
         let disk = at(&played.effects, |e| *e == Effect::UseDiskFile);
@@ -1530,7 +1540,7 @@ mod tests {
         eprintln!("{}", played.shown.join("\n"));
         let played = plays_as(terminal(), &script, &[("◆  System", "\r"), ("◆  Version", "\r"), ("d disk file", "d"), ("effect:UseDiskFile", "")]);
         eprintln!("{}", played.shown.join("\n"));
-        assert!(played.shown.windows(2).any(|rows| rows[0] == "◇  Storage" && rows[1] == "│  A disk file on this computer"), "{:#?}", played.shown);
+        assert!(played.shown.windows(2).any(|rows| rows[0] == "◇  Storage" && rows[1] == "│  Install from host disk"), "{:#?}", played.shown);
     }
 
     /// `--demo=unreadable`: the iPhone 4s whose install system can't read
@@ -1540,10 +1550,10 @@ mod tests {
     #[test]
     fn a_storage_that_cant_be_read_leads_to_the_disk_file_in_the_same_run() {
         let script = [("ORCHARD_DEMO_DEVICE", "n94"), ("ORCHARD_DEMO_KDFU", "1"), ("ORCHARD_DEMO_MODE", "pwned"), ("ORCHARD_DEMO_STORAGE", "unreadable")];
-        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● A disk file on this computer", DOWN), ("● Skip this step", "\r")]
+        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Install from host disk", UP), ("● Use existing partitions", "\r")]
             .into_iter()
             .chain(ACCOUNT)
-            .chain([("▲  Storage did not come up within 30 s", ""), ("· Skip this step", "\r"), ("end:Installed Omarchy A", "")])
+            .chain([("▲  Storage did not come up within 30 s", ""), ("○ Use existing partitions   not available", "\r"), ("end:Installed Omarchy A", "")])
             .collect();
         let played = plays_as(terminal(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
@@ -1647,6 +1657,10 @@ mod tests {
         const NAME: &str = "commands::flow_loop::tests::no_line_of_the_log_reaches_the_terminal";
         const ALONE: &str = "ORCHARD_TEST_FLOW_LOOP_LOG";
         if let Some(log) = std::env::var_os(ALONE) {
+            // The switches of a test that ran beside this one's start.
+            for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("ORCHARD_DEMO_")) {
+                std::env::remove_var(name);
+            }
             std::env::set_var("ORCHARD_DEMO_ENV", "fresh");
             let (program, options) = terminal();
             let ui = Ui::on(term::Term::new(Some(std::path::Path::new(&log))), "orchard install");
@@ -1740,13 +1754,12 @@ mod launch_tests {
 
 #[cfg(test)]
 mod room_tests {
-    use super::tests::{plays_as, program_of, DOWN, TO_DFU};
+    use super::tests::{plays_as, program_of, DOWN, UP, TO_DFU};
     use super::*;
     use orchard_flow::assets::Asset;
     use orchard_flow::App;
 
     const GB: u64 = 1_000_000_000;
-    const UP: &str = "\x1b[A";
     const MISSED: &str = "That didn't work. Your iPad started iPadOS again.";
 
     /// `orchard dfu enter`'s program, on the scripted device.
@@ -1762,7 +1775,7 @@ mod room_tests {
         let (mut program, mut options) = program_of(App::Installer);
         program.ends = flow_view::EndsAt::Room;
         options.asks_system = false;
-        options.flow_options = orchard_flow::Options { only_room: true, wait_for_start: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, leaves_recovery: true, quiet_fetches: true, ..Default::default() };
+        options.flow_options = orchard_flow::Options { only_room: true, wait_for_start: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, leaves_recovery: true, quiet_fetches: true, ..Default::default() };
         (program, options)
     }
 
@@ -1776,6 +1789,114 @@ mod room_tests {
         assert!(!played.effects.iter().any(|e| matches!(e, Effect::ListEntries(_) | Effect::BootEntry(_) | Effect::EnterRecovery(_))), "{:#?}", played.effects);
         let shown = played.shown.join("\n");
         assert!(shown.contains("◇  DFU mode\n│  Ready, let go of the buttons\n│\n└  iPad is in DFU mode"), "{shown}");
+    }
+
+    /// A driver that takes its time with every choice (2027-01-01: each took
+    /// one to three seconds): a question that was answered is never asked
+    /// again, struck out or answered for another system meanwhile.
+    #[test]
+    fn a_slow_driver_asks_nothing_twice() {
+        let script = [("ORCHARD_DEMO_SECOND", "1"), ("ORCHARD_DEMO_SLOW", "2.4")];
+        let steps = [("◆  Device", ""), ("● iPad", "\r"), ("◆  System", DOWN), ("● Minimal Alpine", UP), ("● Omarchy A", "\r"), ("◆  Version", "\r"), ("◆  Where to install", "")];
+        let played = plays_as(program_of(App::Installer), &script, &steps);
+        let shown = played.shown.join("\n");
+        eprintln!("{shown}");
+        assert!(!shown.contains('■'), "{shown}");
+        // The version is the lit one of the system that was taken.
+        for (title, answer) in [("Device", "iPad"), ("System", "Omarchy A"), ("Version", "Stable")] {
+            assert_eq!(played.shown.iter().filter(|row| row.ends_with(&format!("  {title}"))).count(), 1, "{title}: {shown}");
+            assert!(shown.contains(&format!("◇  {title}\n│  {answer}")), "{title}: {shown}");
+        }
+    }
+
+    /// The iPhone 5 in its own iOS beside another phone, startable from DFU
+    /// mode and by kDFU.
+    const BOTH_WAYS: [(&str, &str); 4] = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1"), ("ORCHARD_DEMO_FROM_DFU", "1"), ("ORCHARD_DEMO_SECOND", "1")];
+
+    /// `dfu enter` as `run` and `launch --disk` have it: with the picker.
+    fn guided(kloader: bool) -> (Program, driver::Options) {
+        let (program, mut options) = dfu_enter();
+        options.flow_options.picks_device = true;
+        options.flow_options.kloader = kloader;
+        (program, options)
+    }
+
+    /// Two phones: the one is picked, then how it starts, and DFU mode leads
+    /// to the same question as on every device. kloader is not run.
+    #[test]
+    fn a_phone_with_both_ways_is_picked_and_then_asked_how_it_starts() {
+        let steps = [("◆  Device", ""), ("● iPhone 5", "\r"), ("◆  How to start it", ""), ("● DFU mode", "\r"), ("◆  How to enter DFU mode", "\r"), ("effect:EnterRecovery", "")];
+        let played = plays_as(guided(true), &BOTH_WAYS, &steps);
+        let shown = played.shown.join("\n");
+        eprintln!("{shown}");
+        assert!(shown.contains("◇  Device\n│  iPhone 5"), "{shown}");
+        assert!(shown.contains("◇  How to start it\n│  DFU mode\n│\n◇  How to enter DFU mode\n│  Through recovery"), "{shown}");
+        assert!(!played.effects.iter().any(|e| matches!(e, Effect::EnterKdfu { .. })), "{:#?}", played.effects);
+    }
+
+    /// kDFU chosen: kloader runs, once asked.
+    #[test]
+    fn kdfu_chosen_goes_in_from_ios() {
+        let steps = [("◆  Device", ""), ("● iPhone 5", "\r"), ("● DFU mode", DOWN), ("● kDFU", "\r"), ("effect:EnterKdfu", "")];
+        let played = plays_as(guided(true), &BOTH_WAYS, &steps);
+        let shown = played.shown.join("\n");
+        assert_eq!(shown.matches("How to start it").count(), 1, "{shown}");
+        assert!(!shown.contains("How to enter DFU mode") && !played.effects.iter().any(|e| matches!(e, Effect::EnterRecovery(_))), "{shown}");
+    }
+
+    /// `--no-kloader` has answered it: straight to the way into DFU mode.
+    #[test]
+    fn no_kloader_answers_how_it_starts() {
+        let steps = [("◆  Device", ""), ("● iPhone 5", "\r"), ("◆  How to enter DFU mode", "")];
+        let shown = plays_as(guided(false), &BOTH_WAYS, &steps).shown.join("\n");
+        assert!(!shown.contains("How to start it"), "{shown}");
+    }
+
+    /// With `--no-kloader` a kDFU phone that no tool of ours opens waits for
+    /// the person's board, and the line says that, not kDFU.
+    #[test]
+    fn no_kloader_waits_for_the_board_not_for_kdfu() {
+        let kdfu = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
+        let (program, mut options) = program_of(App::Launcher);
+        options.flow_options.kloader = false;
+        let shown = plays_as((program, options), &kdfu, &[("in pwned DFU mode with your board", "")]).shown.join("\n");
+        assert!(!shown.contains("kDFU"), "{shown}");
+    }
+
+    /// A kDFU phone that no tool of ours opens is asked too, in every
+    /// command: a board of the person's opens it from DFU mode. kDFU is lit,
+    /// as Enter needs no board then; DFU mode waits for the board.
+    #[test]
+    fn a_phone_for_the_board_is_asked_with_kdfu_lit() {
+        let kdfu = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
+        let install = || (program_of(App::Installer), &[("◆  System", "\r"), ("◆  Version", "\r")][..]);
+        let launch = || (program_of(App::Launcher), &[][..]);
+        let storage = &[("● Install from host disk", UP), ("● Use existing partitions", "\r")][..];
+        for (name, (program, before), after) in [("run", (guided(true), &[][..]), &[][..]), ("install", install(), storage), ("launch", launch(), &[][..])] {
+            let asked = [("◆  How to start it", ""), ("● kDFU", "\r")];
+            let steps: Vec<(&str, &str)> = before.iter().copied().chain(asked).chain(after.iter().copied()).chain([("effect:EnterKdfu", "")]).collect();
+            let played = plays_as(program, &kdfu, &steps);
+            assert_eq!(played.shown.join("\n").matches("How to start it").count(), 1, "{name}: {:#?}", played.shown);
+        }
+        let storage = &[storage[0], storage[1], ("● Go back", DOWN), ("● Use them", "\r")][..];
+        for (name, (program, before), after) in [("install", install(), storage), ("launch", launch(), &[][..])] {
+            let asked = [("● kDFU", UP), ("● DFU mode", "\r")];
+            let steps: Vec<(&str, &str)> = before.iter().copied().chain(asked).chain(after.iter().copied()).chain([("in pwned DFU mode with your board", "")]).collect();
+            let played = plays_as(program, &kdfu, &steps);
+            assert!(!played.effects.iter().any(|e| matches!(e, Effect::EnterKdfu { .. })), "{name}: {:#?}", played.effects);
+        }
+    }
+
+    /// A device with one way is asked nothing: the iPad, whatever its boot
+    /// route.
+    #[test]
+    fn one_way_is_no_question() {
+        for start in [None, Some(orchard_flow::Start::Ibss), Some(orchard_flow::Start::Palera1n), Some(orchard_flow::Start::Checkra1n)] {
+            let (program, mut options) = guided(true);
+            options.flow_options.start = start;
+            let played = plays_as((program, options), &[("ORCHARD_DEMO_FROM_DFU", "1")], &[("◆  How to enter DFU mode", "")]);
+            assert!(!played.shown.join("\n").contains("How to start it"), "{start:?} {:#?}", played.shown);
+        }
     }
 
     /// `--demo=missed` (`dfu enter --demo=back`): the buttons were missed

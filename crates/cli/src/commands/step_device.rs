@@ -4,40 +4,21 @@
 use super::flow_view::{short, Act, Answer, Ask, Cx, End, Said, Step, StepId, What};
 use super::prompts::REPLUG;
 use orchard_cache::{Code, Error};
-use orchard_flow::{Event, OsVersion, SplitCheck, State, Stuck, UsbMode};
+use orchard_flow::{Event, OsVersion, Pick, SplitCheck, State, Stuck, UsbMode};
 use orchard_runtime::disk_file::Clash;
 
 /// What this computer asks about a device it hasn't seen in this mode.
 pub const ALLOW: &str = "If your Mac asks to connect your iPad, click **Allow** each time.";
 pub const ALLOWING: &str = "Waiting for you to click Allow";
 const RESTORE: &str = "If your Mac asks to update or restore your iPad, click **Cancel**.";
+/// A device that was picked and doesn't say which one it is.
+const NAMELESS: &str = "This device doesn't say which model it is.\nRestart it to go on.";
 const CONNECT: &str = "Connect your iPhone or iPad by USB";
-const READING_DEVICES: &str = "Reading the connected devices";
 
 pub fn step(cx: &Cx) -> Step {
     let flow = cx.flow;
     match &flow.state {
-        // Another device on USB has yet to say which one it is: nothing is
-        // asked or said of the first meanwhile.
-        State::Several { .. } if flow.reading_devices() => Step::waiting("devices", READING_DEVICES),
-        State::Several { devices } => {
-            let names: Vec<&str> = devices.iter().map(|seen| seen.device.name.as_str()).collect();
-            // By its short name, unless two share it.
-            let shown = |i: usize| {
-                let brief = super::device_step::brief(names[i]);
-                let alone = names.iter().filter(|name| super::device_step::brief(name) == brief).count() == 1;
-                if alone { brief } else { names[i] }.to_owned()
-            };
-            let rows: Vec<(String, String)> = devices.iter().enumerate().map(|(i, seen)| (shown(i), runs(cx, &seen.device, seen.mode))).collect();
-            let ids: Vec<&str> = devices.iter().map(|seen| seen.device.id.0.as_str()).collect();
-            // One that never said which device it is is listed as USB
-            // names it, and can't be picked.
-            let silent = flow.unidentified();
-            // (The pick's own step, "Device", says the answer.)
-            let asks = (0..rows.len()).collect();
-            let rows = rows.into_iter().map(|(name, runs)| (name, runs, None)).chain(silent.iter().map(|other| (other.name.clone(), String::new(), Some(String::new())))).collect();
-            Step::new(StepId::Device, format!("device {} and {}", ids.join(" "), silent.len())).ask(Ask::List { title: "Device".into(), rows, asks, on: 0 })
-        }
+        State::Several { .. } => pick(cx),
         State::Unsupported { device, not_for } => Step::fails(match not_for {
             Some(not_for) => Error::new(Code::Unsupported, format!("{} isn't available for the {}", not_for.system, short(device))).hint(not_for.why.clone()),
             None => Error::new(Code::Unsupported, format!("{} isn't supported yet", short(device))),
@@ -50,15 +31,55 @@ pub fn step(cx: &Cx) -> Step {
     }
 }
 
+/// Which of the devices on USB is meant. Asked as soon as there are
+/// several; a name that is told later shows up in the open question.
+fn pick(cx: &Cx) -> Step {
+    let picks = cx.flow.picks();
+    let name = |pick: &Pick| match pick {
+        Pick::Known(seen) => seen.device.name.clone(),
+        Pick::Silent(other) => other.name.clone(),
+    };
+    let names: Vec<String> = picks.iter().map(name).collect();
+    // By its short name, unless two share it.
+    let shown = |name: &String| {
+        let brief = super::device_step::brief(name);
+        let alone = names.iter().filter(|name| super::device_step::brief(name) == brief).count() == 1;
+        if alone { brief.to_owned() } else { name.clone() }
+    };
+    let rows: Vec<_> = picks
+        .iter()
+        .zip(&names)
+        .map(|(pick, name)| {
+            let runs = match pick {
+                Pick::Known(seen) => runs(cx, &seen.device, seen.mode),
+                Pick::Silent(other) => listed_mode(&other.mode).to_owned(),
+            };
+            (shown(name), runs, None)
+        })
+        .collect();
+    // (The pick's own step, "Device", says the answer.)
+    let asks = (0..rows.len()).collect();
+    Step::new(StepId::Device, "device").ask(Ask::List { title: "Device".into(), rows, asks, on: 0 })
+}
+
+/// What a device runs, from USB's list alone ([`orchard_flow::Other::mode`]).
+fn listed_mode(mode: &str) -> &str {
+    match mode {
+        "ios" => "iOS",
+        "ipados" => "iPadOS",
+        "dfu" => "DFU",
+        "recovery" => "recovery mode",
+        "pongo" => "Pongo",
+        "linux" => "Linux",
+        other => other,
+    }
+}
+
 /// Nothing is connected: the wait for a device, and the boards USB shows
 /// only once they are in their download mode.
 fn connect(cx: &Cx) -> Step {
     let flow = cx.flow;
     let mut step = Step::new(StepId::Connect, "connect").for_device();
-    // More than one is there, and none has said which one it is yet.
-    if flow.reading_devices() {
-        return Step { key: "connect devices".into(), ..step }.now(READING_DEVICES);
-    }
     // The board the flags name is one of them: its steps at once.
     // (Nothing of them is resized: a run that only makes room offers none.)
     let installs = cx.installer() && !flow.options.only_room;
@@ -76,7 +97,20 @@ fn connect(cx: &Cx) -> Step {
     // for no other, until another is chosen or the run is left.
     if let Some(device) = flow.awaits_chosen() {
         step.keys.push(('c', vec![Event::ChooseAgain]));
+        // Picked before it said which device it is. One in iOS is asked to
+        // be unlocked (`Flow::silent`); any other says it at its next start.
+        if orchard_flow::picked_port(&device.id).is_some() {
+            let step = Step { key: format!("connect chosen {}", device.id.0), ..step };
+            let step = match flow.chosen_mode.as_str() {
+                "ios" | "ipados" | "linux" => step,
+                _ => step.notice("nameless", NAMELESS),
+            };
+            return step.now("Waiting for the device (c: choose another)");
+        }
         return Step { key: format!("connect chosen {}", device.id.0), ..step }.now(format!("Waiting for your {} (c: choose another)", device.name));
+    }
+    if !flow.picks().is_empty() {
+        return pick(cx);
     }
     match flow.download_boards.first().filter(|_| installs) {
         Some(board) => {
@@ -97,7 +131,13 @@ fn runs(cx: &Cx, device: &orchard_flow::Device, mode: UsbMode) -> String {
         },
         UsbMode::Installed => cx.flow.runs_on(&device.id).map(str::to_owned).or_else(|| cx.flow.runs.clone()).unwrap_or_else(|| "Linux".into()),
         UsbMode::Install => "Linux".into(),
-        UsbMode::Dfu | UsbMode::PwnedDfu => "DFU".into(),
+        UsbMode::Dfu => "DFU".into(),
+        // The same state has another name where no boot ROM is opened.
+        UsbMode::PwnedDfu => match device.model {
+            orchard_flow::Model::FireTvStick => "download mode".into(),
+            orchard_flow::Model::Galaxy => "fastboot mode".into(),
+            _ => "pwned DFU".into(),
+        },
         UsbMode::Recovery => "recovery mode".into(),
         UsbMode::Pongo => "Pongo".into(),
         UsbMode::M1n1 => "m1n1".into(),
@@ -177,7 +217,7 @@ pub fn around(cx: &Cx, step: &mut Step) {
         step.notices.push(Said { key: "locked".into(), what: What::Warn(says("Unlock your iPad and tap **Trust**.")) });
     }
     if flow.storage_changed {
-        step.notices.push(Said { key: "storage changed".into(), what: What::Warn("The storage isn't as it was when you approved it. Nothing was erased yet.".into()) });
+        step.notices.push(Said { key: "storage changed".into(), what: What::Warn("The storage has changed since you approved this. Nothing was erased yet.".into()) });
     }
     // A start that got stuck: under the account's form it is the form's
     // own line; else it is said, and the live line waits with it.
@@ -197,7 +237,7 @@ pub fn around(cx: &Cx, step: &mut Step) {
     // The tool that starts it takes any device: only one may be there.
     // The screen that asks is covered meanwhile, but for the account.
     // Never where the picker is or will be shown: that is the one question.
-    if flow.refusing() && !several && !flow.reading_devices() {
+    if flow.refusing() && !several {
         let in_use = flow.in_use();
         // The run's own device: the tool that starts it next takes the
         // first device it finds, so the others go, each by its name.
@@ -240,11 +280,11 @@ pub fn around(cx: &Cx, step: &mut Step) {
         let notices = std::mem::take(&mut step.notices);
         let mut said = std::mem::take(&mut step.said);
         said.push(Said { key: format!("disk {path}"), what: What::Tell(path.clone()) });
-        let rows = vec![("Another file beside it".to_owned(), String::new()), ("Replace it".to_owned(), "erases what is in it".to_owned())];
+        let rows = vec![("Create another file".to_owned(), String::new()), ("Replace it".to_owned(), "erases the system in it".to_owned())];
         *step = match cx.local.disk_replace {
             // Replacing it erases a system: the word, as for any other.
             true => Step::new(StepId::DiskExists, "disk replace").ask(Ask::Erase { things: vec![REPLACED.to_owned()], notes: Vec::new(), above: None }),
-            false => Step::new(StepId::DiskExists, "disk exists").ask(Ask::Select { title: "This disk file is there already".into(), rows, on: 0 }),
+            false => Step::new(StepId::DiskExists, "disk exists").ask(Ask::Select { title: "This disk file already exists".into(), rows, on: 0 }),
         };
         (step.notices, step.said) = (notices, said);
     }
@@ -256,9 +296,10 @@ pub const REPLACED: &str = "the system in this disk file";
 pub fn act(cx: &Cx, step: &Step, answer: Answer) -> Act {
     let flow = cx.flow;
     match (step.id, answer) {
-        (StepId::Device, Answer::Row(i)) => match &flow.state {
-            State::Several { devices } => devices.get(i).map_or_else(Act::default, |seen| Act::send([Event::ChooseDevice(seen.device.id.clone())])),
-            _ => Act::default(),
+        (StepId::Device, Answer::Row(i)) => match flow.picks().get(i) {
+            Some(Pick::Known(seen)) => Act::send([Event::ChooseDevice(seen.device.id.clone())]),
+            Some(Pick::Silent(other)) => Act::send([Event::ChooseAt(other.at.clone())]),
+            None => Act::default(),
         },
         (StepId::Usbmuxd, Answer::Row(i)) => {
             let local = super::flow_view::Local { usbmuxd_asked: true, ..cx.local.clone() };
@@ -334,11 +375,11 @@ mod silent_tests {
 
 #[cfg(test)]
 mod picker_tests {
-    use super::super::flow_view::{self, tests::{device, program}, Ask, Live, Local, What};
-    use orchard_flow::{App, Device, DeviceId, Flow, Model, Options, Other, Seen, State, UsbMode};
+    use super::super::flow_view::{self, tests::{device, program}, Answer, Ask, Live, Local, What};
+    use orchard_flow::{App, Device, DeviceId, Event, Flow, Model, Options, Other, Seen, State, UsbMode};
 
     fn other(name: &str, mode: &str) -> Other {
-        Other { name: name.into(), mode: mode.into(), held_by: None }
+        Other { name: name.into(), mode: mode.into(), held_by: None, at: String::new(), id: None }
     }
 
     fn phone() -> Device {
@@ -349,41 +390,69 @@ mod picker_tests {
         Flow { state: State::Several { devices }, others, options: Options { picks_device: true, ..Options::default() }, ..Flow::new() }
     }
 
-    /// While another device has yet to say which one it is: one live line,
-    /// and nothing else. Then the one question, with what each runs, and
-    /// no warning before or beside it; a mode's raw name is never shown.
+    /// Every device on USB is a row of the one question from the start, to
+    /// be picked whether or not it has said which one it is; no wait and no
+    /// warning before or beside it, and a mode's raw name is never shown.
     #[test]
-    fn several_devices_are_one_live_line_and_then_one_question() {
-        let both = || vec![other("iPad", "ipados"), other("iPhone 4s", "linux")];
-        let on_screen = |step: &flow_view::Step| format!("{:?} {:?} {:?}", step.ask, step.notices, step.said);
-        let mut reading = several(vec![Seen { device: phone(), mode: UsbMode::Installed }], both());
-        reading.running = vec![(phone().id, "Omarchy A".into())];
-        let step = flow_view::view(&reading, &program(App::Installer), &Local::default());
-        assert_eq!((step.ask.clone(), step.live.clone()), (Ask::Nothing, Some(Live::Now("Reading the connected devices".into()))));
-        assert!(step.notices.is_empty() && step.said.is_empty(), "{step:?}");
-        // Both known.
-        let mut asked = reading.clone();
-        asked.state = State::Several { devices: vec![Seen { device: phone(), mode: UsbMode::Installed }, Seen { device: device(), mode: UsbMode::Normal }] };
-        let step = flow_view::view(&asked, &program(App::Installer), &Local::default());
-        let Ask::List { title, rows, .. } = &step.ask else { panic!("{step:?}") };
-        assert_eq!(title, "Device");
-        assert_eq!(rows[0], ("iPhone 4s".to_owned(), "Omarchy A".to_owned(), None));
-        assert_eq!((rows[1].0.as_str(), &rows[1].2), ("iPad", &None));
-        assert!(step.notices.is_empty() && step.said.is_empty(), "{step:?}");
-        assert!(!on_screen(&step).contains("ipados") && !on_screen(&step).contains("linux"));
-        // One never said which it is: listed as USB names it, greyed.
-        let mut silent = reading.clone();
-        silent.devices_waited = true;
-        let step = flow_view::view(&silent, &program(App::Installer), &Local::default());
-        let Ask::List { title, rows, .. } = &step.ask else { panic!("{step:?}") };
-        assert_eq!(title, "Device");
-        assert_eq!(rows.iter().map(|(name, _, off)| (name.as_str(), off.is_none())).collect::<Vec<_>>(), [("iPhone 4s", true), ("iPad", false)]);
-        assert!(step.notices.is_empty(), "{step:?}");
-        // Nothing connected has said which one it is yet: read, not "connect".
-        let none = Flow { state: State::Connect, ..reading.clone() };
-        let step = flow_view::view(&none, &program(App::Installer), &Local::default());
-        assert_eq!(step.live, Some(Live::Now("Reading the connected devices".into())));
-        assert!(step.notices.is_empty());
+    fn several_devices_are_one_question_at_once_with_every_device_in_it() {
+        let listed = |flow: &Flow| {
+            let step = flow_view::view(flow, &program(App::Installer), &Local::default());
+            assert!(step.notices.is_empty() && step.said.is_empty() && step.live.is_none(), "{step:?}");
+            let Ask::List { title, rows, .. } = &step.ask else { panic!("{step:?}") };
+            assert!(title == "Device" && rows.iter().all(|row| row.2.is_none()), "{step:?}");
+            (step.key.clone(), rows.iter().map(|(name, runs, _)| format!("{name} {runs}")).collect::<Vec<_>>())
+        };
+        let others = || vec![Other { at: "0x1".into(), ..other("iPad", "ipados") }, Other { at: "0x2".into(), ..other("iPhone 4s", "linux") }];
+        // Nothing has said which one it is yet.
+        let none = Flow { state: State::Connect, ..several(Vec::new(), others()) };
+        assert_eq!(listed(&none).1, ["iPad iPadOS", "iPhone 4s Linux"]);
+        let mut one = several(vec![Seen { device: phone(), mode: UsbMode::Installed }], others());
+        one.running = vec![(phone().id, "Omarchy A".into())];
+        assert_eq!(listed(&one).1, ["iPad iPadOS", "iPhone 4s Omarchy A"]);
+        // It stays the same question while the names come in.
+        assert_eq!(listed(&none).0, listed(&one).0);
+        // Each row picks its device.
+        let pick = |flow: &Flow, row: usize| {
+            let (program, local) = (program(App::Installer), Local::default());
+            flow_view::act(flow, &program, &local, &flow_view::view(flow, &program, &local), Answer::Row(row)).send
+        };
+        assert_eq!(pick(&one, 0), [Event::ChooseAt("0x1".into())]);
+        assert_eq!(pick(&one, 1), [Event::ChooseDevice(phone().id)]);
+    }
+
+    /// Picked, and it doesn't say which model it is: what it needs is said.
+    #[test]
+    fn a_picked_device_that_says_nothing_is_told_to_be_restarted() {
+        let waits = |mode: &str| {
+            let two = Flow { state: State::Connect, ..several(Vec::new(), vec![Other { at: "0x1".into(), ..other("Apple device", mode) }, Other { at: "0x2".into(), ..other("iPhone", "ios") }]) };
+            let (flow, _) = orchard_flow::step(App::Installer, two, Event::ChooseAt("0x1".into()));
+            flow_view::view(&flow, &program(App::Installer), &Local::default())
+        };
+        let step = waits("dfu");
+        assert_eq!(step.live, Some(Live::Now("Waiting for the device (c: choose another)".into())));
+        assert_eq!(step.notices.len(), 1);
+        assert!(waits("ios").notices.is_empty(), "asked to be unlocked, not restarted");
+    }
+
+    /// Pwned DFU mode is said as what it is, in the line of the one device
+    /// and in the list of several; one that gets there later in the run
+    /// isn't named again.
+    #[test]
+    fn pwned_dfu_mode_is_named_and_the_device_is_said_once() {
+        let at = |mode| Flow { state: State::Found { device: device(), mode, confirm_skip: false, restart: false }, at: Some((device().id, mode)), ..Flow::new() };
+        let line = |mode| {
+            let step = flow_view::view(&at(mode), &program(App::Installer), &Local::default());
+            step.said.iter().find_map(|said| match &said.what {
+                What::Answered(title, answer) if title == "Device" => Some((said.key.clone(), answer.clone())),
+                _ => None,
+            })
+        };
+        let (plain, pwned) = (line(UsbMode::Dfu).unwrap(), line(UsbMode::PwnedDfu).unwrap());
+        assert!(plain.1.ends_with("· DFU") && pwned.1.ends_with("· pwned DFU"), "{plain:?} {pwned:?}");
+        assert_eq!(plain.0, pwned.0);
+        let several = Flow { state: State::Several { devices: vec![Seen { device: phone(), mode: UsbMode::PwnedDfu }, Seen { device: device(), mode: UsbMode::Dfu }] }, ..Flow::new() };
+        let Ask::List { rows, .. } = flow_view::view(&several, &program(App::Installer), &Local::default()).ask else { panic!() };
+        assert_eq!((rows[0].1.as_str(), rows[1].1.as_str()), ("pwned DFU", "DFU"));
     }
 
     /// After the pick the other device is said only where the tool that

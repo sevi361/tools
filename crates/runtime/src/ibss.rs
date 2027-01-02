@@ -18,7 +18,7 @@ use orchard_device::host::{Connect, DfuMode};
 use orchard_device::session::Session;
 use orchard_device::usb;
 use orchard_flow::Event;
-use orchard_usb::dfu::Pwned;
+use orchard_usb::dfu::{Ending, Pwned};
 use orchard_usb::{Host, Mode, Sent};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -99,7 +99,15 @@ fn start_with(executor: &Executor, session: &mut Session<Host>, board: &str, key
     };
     if chip.image_format == "img3" {
         let Some(image) = image else {
-            return Err(Error::new(Code::Unsupported, "Apple's ramdisk is started on the 64-bit chips only"));
+            // For a test: a folder that holds the three IMG3 files, already
+            // unencrypted, in place of the board's own restore system.
+            let from = match (std::env::var_os("ORCHARD_ARM_RAMDISK_DIR"), program) {
+                (Some(_), Some(_)) => return Err(Error::new(Code::InvalidInput, "ORCHARD_ARM_RAMDISK_DIR names a ramdisk that has its program already")),
+                (Some(folder), None) => Restore32From::Folder(folder.into()),
+                (None, Some(program)) => Restore32From::Firmware(program),
+                (None, None) => return Err(Error::new(Code::Unsupported, "on a 32-bit chip Apple's ramdisk is started with our program in it only")),
+            };
+            return start_arm_ramdisk(session, &catalog, &board, &store, keys, from, &mut say);
         };
         // The m1n1 of the release the run has (the system's own), else
         // Orchard's published build for the board.
@@ -267,7 +275,12 @@ fn start_with(executor: &Executor, session: &mut Session<Host>, board: &str, key
             say("The iBSS runs already: going on with it");
             false
         }
-        false => send_ibss(session, pack::file(&images, "ibss.img4")?, two_stage, &mut say)?,
+        false => {
+            // gaster's commands are there only if it ran in this start, and
+            // not after one that entered the boot ROM earlier.
+            let in_gasters_session = (!pwned || needs_keys) && ENDS_THE_UPLOAD.contains(&chip.soc.as_str());
+            send_ibss(session, pack::file(&images, "ibss.img4")?, two_stage, in_gasters_session, &mut say)?
+        }
     };
 
     if two_stage {
@@ -335,15 +348,31 @@ fn ibss_runs(identity: &orchard_usb::Identity) -> bool {
     identity.chip.is_some() && identity.iboot.is_none() && identity.pwned.is_none()
 }
 
-/// Sends the iBSS to the entered boot ROM. True when the upload's end was not
-/// confirmed but the iBSS runs.
-fn send_ibss(session: &mut Session<Host>, ibss: &[u8], two_stage: bool, say: &mut dyn FnMut(&str)) -> Result<bool> {
-    fresh_dfu_after_gaster(session, say)?;
+/// The chips whose boot ROM ends the iBSS's upload itself, without a USB
+/// reset by the host ([`orchard_usb::dfu::Dfu::send_entered`]): the A7, where
+/// a Mac can lose the device over that reset until the cable is plugged in
+/// again (j71, 2026-12-30). No other chip is known to lose the
+/// device this way.
+const ENDS_THE_UPLOAD: [&str; 1] = ["s5l8960x"];
 
-    say("Sending the patched iBSS");
-    let mut dfu = session.dfu()?;
-    let sent = dfu.send(ibss, session.timeout(Duration::from_secs(60))?).map_err(usb::error);
-    drop(dfu);
+/// Sends the iBSS to the entered boot ROM. True when the upload's end was not
+/// confirmed but the iBSS runs. `in_gasters_session`: the boot ROM is still
+/// in the DFU session gaster left and ends the upload itself; where it does
+/// not take that, the iBSS goes the usual way.
+fn send_ibss(session: &mut Session<Host>, ibss: &[u8], two_stage: bool, in_gasters_session: bool, say: &mut dyn FnMut(&str)) -> Result<bool> {
+    let sent = match in_gasters_session {
+        true => send_in_gasters_session(session, ibss, say)?,
+        false => None,
+    };
+    let sent = match sent {
+        Some(sent) => sent,
+        None => {
+            fresh_dfu_after_gaster(session, say)?;
+            say("Sending the patched iBSS");
+            let mut dfu = session.dfu()?;
+            dfu.send(ibss, session.timeout(Duration::from_secs(60))?).map_err(usb::error)
+        }
+    };
     // The boot ROM can have taken the iBSS while the answer to the upload's
     // end got lost (a Mac's "not responding", 0xe00002ed): then the iBSS
     // runs, and only what shows up on USB says so. The error stands when it
@@ -358,6 +387,36 @@ fn send_ibss(session: &mut Session<Host>, ibss: &[u8], two_stage: bool, say: &mu
             say("The iBSS runs: going on");
             Ok(true)
         }
+    }
+}
+
+/// The iBSS in the DFU session gaster left. None when nothing of it was sent
+/// and the usual way is open.
+fn send_in_gasters_session(session: &mut Session<Host>, ibss: &[u8], say: &mut dyn FnMut(&str)) -> Result<Option<Result<()>>> {
+    let Some(version) = session.device().identity.iboot.clone() else { return Ok(None) };
+    let timeout = session.timeout(Duration::from_secs(60))?;
+    // A boot ROM that is connecting again just now is waited for the usual way.
+    let Ok(mut dfu) = session.dfu() else { return Ok(None) };
+    say("Sending the patched iBSS; the device ends the upload itself");
+    Ok(upload_ended(dfu.send_entered(&version, ibss, timeout), say))
+}
+
+/// What an upload the device ends itself came to; None: nothing was sent.
+fn upload_ended(ending: std::result::Result<Ending, orchard_usb::Error>, say: &mut dyn FnMut(&str)) -> Option<Result<()>> {
+    match ending {
+        Ok(Ending::Device) => {
+            say("The device left USB by itself");
+            Some(Ok(()))
+        }
+        Ok(Ending::Reset) => {
+            say("The device did not leave USB by itself; it was reset");
+            Some(Ok(()))
+        }
+        Ok(Ending::NotSent) => {
+            say("The boot ROM did not take gaster's commands; the iBSS goes with a USB reset");
+            None
+        }
+        Err(e) => Some(Err(usb::error(e))),
     }
 }
 
@@ -701,6 +760,76 @@ fn start_arm(
     say("Sending m1n1");
     recovery.send(&kernel, session.timeout(Duration::from_secs(120))?).map_err(usb::error)?;
     say("Starting m1n1");
+    recovery.command("bootx", session.timeout(Duration::from_secs(10))?).map_err(usb::error)?;
+    Ok(())
+}
+
+/// Where a 32-bit board's restore system comes from.
+enum Restore32From<'a> {
+    /// The board's firmware, with this program in the ramdisk.
+    Firmware(&'a orchard_boards::ramdisk::Program<'a>),
+    /// `ramdisk.img3`, `devicetree.img3` and `kernelcache.img3` of a
+    /// folder, each unencrypted, the ramdisk with its program.
+    Folder(std::path::PathBuf),
+}
+
+/// What Apple's restore kernel is told on a 32-bit board: its root is the
+/// ramdisk, and a program that Apple didn't sign runs. The string every
+/// run on the iPhone 4s had, less `-v`: without it the screen keeps Apple's
+/// logo instead of the kernel's log text (not run on a device without it
+/// yet). Never `nand-enable-reformat`, which Apple's own restore
+/// arguments carry and which lets the flash driver erase and reformat the
+/// storage.
+const RESTORE_BOOTARGS: &str = "rd=md0 wdt=-1 amfi=0xff amfi_get_out_of_my_way=1 cs_enforcement_disable=1 pio-error=0 debug=0x14";
+
+/// [`start_arm`] with Apple's restore ramdisk, device tree and restore
+/// kernel in place of m1n1, in the order a restore sends them. The kernel's
+/// boot arguments are [`RESTORE_BOOTARGS`], or for a test
+/// `ORCHARD_IBOOT32_BOOTARGS`, which has to name the ramdisk.
+fn start_arm_ramdisk(session: &mut Session<Host>, catalog: &Catalog, board: &Board, store: &Store, keys: Option<&Path>, from: Restore32From, say: &mut dyn FnMut(&str)) -> Result<()> {
+    let bootargs = std::env::var("ORCHARD_IBOOT32_BOOTARGS").unwrap_or_else(|_| RESTORE_BOOTARGS.into());
+    if !bootargs.split(' ').any(|a| a == "rd=md0") || bootargs.contains("nand-enable-reformat") {
+        return Err(Error::new(Code::InvalidInput, "ORCHARD_IBOOT32_BOOTARGS must name rd=md0 and must not have nand-enable-reformat"));
+    }
+    let plan = boot_firmware::Plan::restore(catalog, board)?.with_boot_args(&bootargs);
+    let restore = match from {
+        Restore32From::Firmware(program) => {
+            say("Preparing Apple's restore system");
+            plan.img3_restore(board, store, keys, program.binary, program.token)?
+        }
+        Restore32From::Folder(folder) => {
+            let read = |name: &str, kind: &[u8; 4]| -> Result<Vec<u8>> {
+                let path = folder.join(name);
+                let bytes = std::fs::read(&path).map_err(|e| fail(format!("{}: {e}", path.display())))?;
+                let image = orchard_formats::img3::Image::parse(&bytes).map_err(|e| Error::new(Code::Format, format!("{}: {e}", path.display())))?;
+                let tag: Vec<u8> = kind.iter().rev().copied().collect();
+                if image.encrypted || bytes[16..20] != tag[..] {
+                    return Err(Error::new(Code::Format, format!("{}: not an unencrypted IMG3 of type {}", path.display(), String::from_utf8_lossy(kind))));
+                }
+                Ok(bytes)
+            };
+            boot_firmware::Restore32 { ramdisk: read("ramdisk.img3", b"rdsk")?, devicetree: read("devicetree.img3", b"dtre")?, kernel: read("kernelcache.img3", b"krnl")? }
+        }
+    };
+    let (ramdisk, devicetree, kernel) = (restore.ramdisk, restore.devicetree, restore.kernel);
+
+    say("Preparing the patched iBoot");
+    let firmware = plan.prepare(board, store, &Boot { chain: Some("iboot"), keys, im4m: None })?;
+    if firmware.needs_device() {
+        return Err(Error::new(Code::NotFound, "the firmware's keys are not in the board data"));
+    }
+    let images = firmware.finish(store)?;
+
+    let mut recovery = into_ibec(session, &images, say)?;
+    say("Sending Apple's restore ramdisk");
+    recovery.send(&ramdisk, session.timeout(Duration::from_secs(300))?).map_err(usb::error)?;
+    acknowledged(recovery.command("ramdisk", session.timeout(Duration::from_secs(30))?).map_err(usb::error)?, "ramdisk")?;
+    say("Sending Apple's device tree");
+    recovery.send(&devicetree, session.timeout(Duration::from_secs(60))?).map_err(usb::error)?;
+    acknowledged(recovery.command("devicetree", session.timeout(Duration::from_secs(10))?).map_err(usb::error)?, "devicetree")?;
+    say("Sending Apple's restore kernel");
+    recovery.send(&kernel, session.timeout(Duration::from_secs(120))?).map_err(usb::error)?;
+    say("Starting Apple's restore kernel");
     recovery.command("bootx", session.timeout(Duration::from_secs(10))?).map_err(usb::error)?;
     Ok(())
 }
@@ -1055,6 +1184,17 @@ mod tests {
         assert_eq!(after_clear(&Err(usb_error(Kind::Fault))), AfterClear::NewSession);
         // IOKit's 0xe00002ed (not responding) on an Intel Mac arrives as Other.
         assert_eq!(after_clear(&Err(usb_error(Kind::Other))), AfterClear::CheckIdle);
+    }
+
+    /// Only an iBSS of which nothing was sent goes again with a USB reset: a
+    /// failed upload can have started it, and is looked at instead.
+    #[test]
+    fn an_upload_goes_the_usual_way_only_when_nothing_was_sent() {
+        let quiet = &mut |_: &str| {};
+        assert!(matches!(upload_ended(Ok(Ending::Device), quiet), Some(Ok(()))));
+        assert!(matches!(upload_ended(Ok(Ending::Reset), quiet), Some(Ok(()))));
+        assert!(upload_ended(Ok(Ending::NotSent), quiet).is_none());
+        assert!(matches!(upload_ended(Err(usb_error(orchard_usb::Kind::Other)), quiet), Some(Err(_))));
     }
 
     struct Reads(std::result::Result<orchard_usb::dfu::Status, orchard_usb::Error>);

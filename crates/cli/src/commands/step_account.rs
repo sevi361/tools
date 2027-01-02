@@ -97,7 +97,7 @@ fn meanwhile(cx: &Cx) -> Option<String> {
         return Some("Unplug the devices you don't want to install on".into());
     }
     // Said, with the way on, once the account is there.
-    matches!(flow.state, State::DfuAgain { .. }).then(|| cx.says("Starting your iPad didn't work, it is tried again after this"))
+    matches!(flow.state, State::DfuAgain { .. }).then(|| cx.says("Starting your iPad didn't work. The next step tries again."))
 }
 
 pub fn step(cx: &Cx) -> Step {
@@ -312,7 +312,7 @@ mod tests {
         let open = Local { account: AccountAt::Asking, ..Local::default() };
         let again = view(&failed, &program(App::Installer), &open);
         assert_eq!(again.key, step.key);
-        assert!(matches!(&again.ask, Ask::Account { needs: Some(needs), .. } if needs == "Starting your iPad didn't work, it is tried again after this"), "{again:?}");
+        assert!(matches!(&again.ask, Ask::Account { needs: Some(needs), .. } if needs == "Starting your iPad didn't work. The next step tries again."), "{again:?}");
         // Answered: the failed start is the question now.
         let done = view(&failed, &program(App::Installer), &Local { account: AccountAt::Done, ..Local::default() });
         assert_eq!(done.id, StepId::StartFailed);

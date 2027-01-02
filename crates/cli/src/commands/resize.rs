@@ -38,6 +38,10 @@ pub struct AccessFlags {
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Don't take a 32-bit device running iOS into kDFU: wait for it in pwned
+    /// DFU mode, where your board (a Raspberry Pi Pico) opens it.
+    #[arg(long)]
+    no_kloader: bool,
     /// The access route (ramdisk, palera1n, checkra1n, dopamine, amethyst).
     /// With none named, the connected device's own: ramdisk on A7 to A10X
     /// with iOS 12 or later, which puts no app on the device (iOS is resized
@@ -208,7 +212,7 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
         Err(e) if e.code == Code::NoDevice => {
             if super::term::interactive() && !global.json {
                 let ui = Ui::start("orchard resize", false);
-                match super::flow_loop::into_dfu(&ui, global, args.wait, false) {
+                match super::flow_loop::into_dfu(&ui, global, args.wait, true, false).0 {
                     super::flow_loop::Ended::Done => {}
                     ended => {
                         if let super::flow_loop::Ended::Failed(e) = &ended {
@@ -347,10 +351,10 @@ fn by_flow(global: &Global, args: &Args, ramdisk: bool, started: Instant) -> Res
     let options = orchard_flow::Options {
         helper: ramdisk.then_some(Helper::Ramdisk),
         only_room: true,
+        kloader: !args.no_kloader,
         wait_for_start: true,
         restart_linux: true,
         asks_linux_password: true,
-        recommend_named: true,
         asks_passcode_history: true,
         leaves_recovery: true,
         reconnects: true,

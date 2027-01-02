@@ -45,6 +45,69 @@ pub struct Replaced {
 }
 
 const HEADER_AT: usize = 1024;
+
+/// Writes new contents for the file at `path` where it is compressed inside
+/// its attribute (zlib kept in `com.apple.decmpfs` itself, as small files
+/// are): the contents are stored there as they are, behind the mark for
+/// data that did not compress. The record keeps its length, so the
+/// contents must fill it exactly: `fill` is given the bytes there are and
+/// makes contents of that length, or None where it can't. False, with
+/// nothing changed, for a file that is not kept this way.
+pub fn replace_inline(image: &mut [u8], path: &str, fill: impl FnOnce(usize) -> Option<Vec<u8>>) -> Result<bool, Refusal> {
+    let header = image.get(HEADER_AT..HEADER_AT + 512).ok_or(Error("not an HFS+ volume"))?.to_vec();
+    if &header[..2] != b"H+" && &header[..2] != b"HX" {
+        return Err(Error("not an HFS+ volume").into());
+    }
+    let block = u64::from(be32(&header, 40)?);
+    let blocks = u64::from(be32(&header, 44)?);
+    if block < 512 || !block.is_power_of_two() || blocks == 0 || block.checked_mul(blocks).is_none_or(|end| end > image.len() as u64) {
+        return Err(Error("invalid HFS volume geometry").into());
+    }
+    let mut volume = Volume { image, block, blocks };
+    let catalog = volume.fork(&header[272..352])?;
+    let attributes = volume.fork(&header[352..432])?;
+    let records = volume.leaves(&catalog)?;
+    let (_, value) = volume.file(&catalog, &records, path)?;
+    if value[48..56] == *b"hlnkhfs+" {
+        return Err(Error("an HFS hard link is not changed here").into());
+    }
+    if value[41] & UF_COMPRESSED == 0 {
+        return Ok(false);
+    }
+    let mut key = vec![0, 0];
+    key.extend(be32(&value, 8)?.to_be_bytes());
+    key.extend([0; 4]);
+    key.extend((decmpfs::ATTRIBUTE.len() as u16).to_be_bytes());
+    key.extend(decmpfs::ATTRIBUTE.encode_utf16().flat_map(u16::to_be_bytes));
+    let records = volume.leaves(&attributes)?;
+    let attribute = records.iter().find(|r| r.key == key).ok_or(Error("HFS compression attribute missing"))?;
+    let stored = volume.read(&attributes, attribute.at, attribute.len)?;
+    // Kept in the record itself (kHFSPlusAttrInlineData).
+    if stored.len() < 32 || be32(&stored, 0)? != 0x10 {
+        return Err(Error("unsupported or truncated HFS attribute").into());
+    }
+    let length = be32(&stored, 12)? as usize;
+    if length < 16 || stored.len() < 16 + length {
+        return Err(Error("unsupported or truncated HFS attribute").into());
+    }
+    let kept = Header::parse(&stored[16..])?;
+    if kept.codec != Codec::Zlib || kept.in_fork {
+        return Ok(false);
+    }
+    // The header, the mark, the contents.
+    let room = length.checked_sub(17).filter(|room| *room > 0).ok_or(Error("an HFS file compressed inside its attribute has no contents to replace"))?;
+    let contents = fill(room).ok_or(Refusal::TooLarge { needs: room as u64 + 1, has: room as u64, free: 0 })?;
+    if contents.len() != room {
+        return Err(Error("the contents do not fill the HFS attribute").into());
+    }
+    volume.ranges(&attributes, attribute.at + 16 + 8, 8 + 1 + room as u64)?;
+    let mut data = (room as u64).to_le_bytes().to_vec();
+    data.push(0xff);
+    data.extend(contents);
+    volume.write(&attributes, attribute.at + 16 + 8, &data)?;
+    Ok(true)
+}
+
 const TRUNCATED: Error = Error("truncated HFS structure");
 
 fn be16(b: &[u8], at: usize) -> Result<u16, Error> {

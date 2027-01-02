@@ -2,7 +2,7 @@
 //! and whether the storage the install system then reads is that storage.
 //! An agreement never erases anything by itself: it is held against the
 //! layout read, and where it doesn't hold the person is asked again.
-use crate::{DeviceId, Layout};
+use crate::{DeviceId, Goes, Layout, GB};
 
 /// What was agreed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,8 +16,9 @@ pub enum Agreed {
     Whole(Whole),
     /// The room this run made beside the device's own system, which was
     /// resized to this many GB: the system goes into it, and nothing is
-    /// erased for it.
-    Made { ipados_gb: u32 },
+    /// erased for it but the room itself, where the split left it as a
+    /// partition. `room`: its bytes, as the split was to make them.
+    Made { ipados_gb: u32, room: u64 },
 }
 
 /// A place for the system on a storage that was read: what the install
@@ -131,7 +132,21 @@ impl Agreed {
             Agreed::Beside => layout.erased().is_empty(),
             // The room as it was made: the own system at the size it was
             // resized to, and nothing that would go.
-            Agreed::Made { ipados_gb } => layout.erased().is_empty() && ipados_gb.abs_diff(layout.ipados_gb) <= 1,
+            Agreed::Made { ipados_gb, .. } if layout.erased().is_empty() => ipados_gb.abs_diff(layout.ipados_gb) <= 1,
+            // Or the room itself, as a partition: a disk without free
+            // space (LwVM) has the split leave one entry for the system,
+            // empty, which the install replaces. It is the room where it
+            // is all there is after the own system and has the room's
+            // size: the system's own partition gets the room's bytes, less
+            // at most a GB (the boot partition, 512 MiB, is carved from
+            // the entry, and the entry is made of whole chunks), and never
+            // more. The own system's size says nothing there: the install
+            // system counts partitions with it that the split's reader
+            // doesn't (iOS's System beside Data).
+            Agreed::Made { room, .. } => match (layout.outside.as_slice(), layout.goes) {
+                ([made], Some(Goes { bytes, replaces: Some(0), .. })) => bytes <= *room && room - bytes <= GB && u64::from(made.gb).abs_diff((room + GB / 2) / GB) <= 1,
+                _ => false,
+            },
             Agreed::As(then) => match Agreed::place(layout) {
                 Some(Agreed::As(now)) => same(&then.erased, &now.erased) && then.ipados_gb.abs_diff(now.ipados_gb) <= 1 && then.bytes.abs_diff(now.bytes) <= 1_000_000_000,
                 _ => false,
@@ -157,7 +172,7 @@ fn same(named: &[(String, u32)], now: &[(String, u32)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Goes, Partition};
+    use crate::Partition;
 
     fn part(name: &str, gb: u32) -> Partition {
         Partition { name: name.into(), filesystem: "ext4".into(), gb }
@@ -184,10 +199,22 @@ mod tests {
         assert!(!agreed.holds(&layout(96, vec![part("BOOT", 1), part("Debian", 31)], None)));
         assert!(Agreed::place(&layout(128, vec![], None)).is_none());
         // The room this run made: the own system at the size it was given.
-        let made = Agreed::Made { ipados_gb: 64 };
+        let made = Agreed::Made { ipados_gb: 64, room: 64 * GB };
         assert!(made.holds(&layout(64, vec![], None)) && made.holds(&layout(63, vec![], None)));
         assert!(!made.holds(&layout(96, vec![], None)), "another size than was made");
         assert!(!made.holds(&layout(64, vec![part("Debian", 64)], None)), "something would go");
+        // The room left as one partition (LwVM), which the install
+        // replaces: it has the room's size, less the boot partition and
+        // the chunks' rounding at most. The own system reads larger there.
+        let boot = 512 << 20;
+        assert!(made.holds(&layout(66, vec![part("Linux", 64)], goes(64 * GB - boot, Some(0)))));
+        assert!(made.holds(&layout(66, vec![part("Linux", 64)], goes(64 * GB - boot - (64 << 20), Some(0)))));
+        assert!(made.holds(&layout(66, vec![part("Linux", 64)], Some(Goes { bytes: 64 * GB, replaces: Some(0), boot: None }))));
+        assert!(!made.holds(&layout(66, vec![part("Linux", 64)], goes(64 * GB + 1, Some(0)))), "more than was made");
+        assert!(!made.holds(&layout(66, vec![part("Linux", 62)], goes(62 * GB, Some(0)))), "less than was made");
+        assert!(!made.holds(&layout(66, vec![part("Linux", 64), part("Data", 2)], goes(64 * GB - boot, Some(0)))), "one more");
+        assert!(!made.holds(&layout(66, vec![part("BOOT", 1), part("Linux", 63)], goes(63 * GB, Some(1)))), "another boot partition");
+        assert!(!made.holds(&layout(66, vec![part("Linux", 64)], goes(64 * GB - boot, None))), "kept, with the system beside it");
         // Beside: only where nothing is erased.
         assert!(!Agreed::Beside.holds(&then));
         assert!(Agreed::Beside.holds(&layout(96, vec![part("BOOT", 1), part("Debian", 31)], goes(31_000_000_000, None))));

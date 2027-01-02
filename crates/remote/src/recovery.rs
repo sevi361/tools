@@ -203,7 +203,7 @@ fn restart_with(root: &mut dyn Root) -> Result<()> {
     root.send(STAGED, bank.bytes())?;
     match root.run(&write_script(&name, &sha))? {
         (0, _) => {}
-        (3, _) => return Err(Error::new(Code::Refused, "the device's kernel doesn't allow writing iBoot's settings; nothing changed")),
+        (3, _) => return Err(Error::new(Code::Refused, format!("the device's kernel doesn't allow writing iBoot's settings ({name}); nothing changed"))),
         (4, _) => return Err(Error::new(Code::Io, "iBoot's settings read back differently after the write")),
         (code, said) => return Err(refused(&format!("exit {code} {said}"))),
     }

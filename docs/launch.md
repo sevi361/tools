@@ -26,7 +26,10 @@ the device's own boot partition and starts one by itself, as at power-on.
   terminal's own; where neither says, nothing is cut): a long release is
   cut in the middle with "…".
 - `--list` prints the systems (id, name, kernel where the id doesn't carry
-  it, which is the default) and starts nothing. The device stays in m1n1.
+  it, which is the default) and starts nothing. The device stays in m1n1. One
+  that waits in m1n1 already is never restarted for it: where that m1n1 can't
+  read the storage, or nothing is installed, the run says so and ends with
+  exit status 6.
 - `--from-proxy` uses an already connected m1n1. Run `orchard launch --from-proxy --list`, then
   `orchard launch --from-proxy --entry ID` to start the chosen entry in the same session.
   With `--m1n1 FILE` or `--index SOURCE` the device restarts into iOS and

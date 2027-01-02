@@ -26,10 +26,10 @@ pub fn step(cx: &Cx) -> Step {
         // A cancel that wasn't taken: the resize goes on without this run.
         State::Splitting { .. } if flow.split_problem.is_some() => {
             let why = flow.split_problem.clone().unwrap_or_default();
-            let again = if cx.program.ends == super::flow_view::EndsAt::Room { "run orchard resize --ramdisk again to see how it ends" } else { "run the install again to see how it ends" };
+            let again = if cx.program.ends == super::flow_view::EndsAt::Room { "run orchard resize --ramdisk again to see the result" } else { "run the install again to see the result" };
             match why == orchard_flow::SPLIT_CANCEL_LOST {
                 true => Step::fails(Error::new(Code::NoDevice, cx.says(orchard_flow::SPLIT_CANCEL_LOST)).hint(again)),
-                false => Step::fails(Error::new(Code::Refused, format!("{}: {why}", cx.says("the resize couldn't be cancelled and goes on on your iPad"))).hint(again)),
+                false => Step::fails(Error::new(Code::Refused, format!("{}: {why}", cx.says("the resize couldn't be cancelled and continues on your iPad"))).hint(again)),
             }
         }
         State::Splitting { link, progress, .. } => {
@@ -51,7 +51,7 @@ pub fn step(cx: &Cx) -> Step {
                     warns: format!("{os} is being resized. Press Ctrl-C again to leave anyway."),
                     send: Vec::new(),
                     now: None,
-                    fails: Some(Error::new(Code::Refused, format!("{os} is still being resized on your {word}")).hint("Leave it connected and run the install again to see how it ends.")),
+                    fails: Some(Error::new(Code::Refused, format!("{os} is still being resized on your {word}")).hint("Leave it connected and run the install again to see the result.")),
                 },
             });
             step
@@ -186,18 +186,18 @@ fn choose(cx: &Cx, layout: &Layout) -> Step {
     }
     if !disk.has_room() {
         if flow.whole_ipad_offered() && !answers.no_split {
-            let title = format!("{name} needs {} GB, more than {os} can spare", flow.space.minimum_gb());
+            let title = format!("{name} needs {} GB, more than {os} can free up", flow.space.minimum_gb());
             return Step::new(StepId::NoRoomToSplit, "split no room").ask(Ask::Pick { title, told: Vec::new(), names: vec![format!("Erase {os}"), "Leave".into()] });
         }
         let spare = disk.total.saturating_sub(disk.least(disk.removable));
-        return Step::fails(Error::new(Code::Refused, format!("{name} needs {} GB, and {os} can spare {} GB", flow.space.minimum_gb(), in_gb(spare))).hint(cx.says("Delete some apps or files on your iPad, then install again.")));
+        return Step::fails(Error::new(Code::Refused, format!("{name} needs {} GB, and {os} can free up {} GB", flow.space.minimum_gb(), in_gb(spare))).hint(cx.says("Delete some apps or files on your iPad, then install again.")));
     }
     // The size the flags give: no screen, only what it erases is asked.
     if let (Some(Some(new)), None) = (answers.split, &cx.local.split.marked) {
         let bytes = disk.total.saturating_sub(u64::from(new) * GB);
         let removing = disk.removable && (answers.remove_snapshot || bytes < disk.least(false));
         if bytes < disk.least(removing) {
-            return Step::fails(Error::new(Code::InvalidInput, format!("{os} can spare {} GB, not {new}", in_gb(disk.total - disk.least(removing)))).hint("Nothing was changed."));
+            return Step::fails(Error::new(Code::InvalidInput, format!("{os} can free up {} GB, not {new}", in_gb(disk.total - disk.least(removing)))).hint("Nothing was changed."));
         }
         let going = disk.erased(removing);
         let flagged = flagged(answers, &disk);

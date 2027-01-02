@@ -19,12 +19,13 @@ fn ipad6() -> Device {
         os: OsVersion::Exact(v("16.5")),
         routes: Routes {
             access: vec![
-                Access { named: true, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] },
+                Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] },
                 Access { named: false, helper: Helper::Palera1n, versions: vec![(v("15.0"), None)] },
                 Access { named: false, helper: Helper::Dopamine, versions: vec![(v("15.0"), Some(v("18.7.1")))] },
             ],
             boot: vec![Start::Ibss, Start::Palera1n, Start::Checkra1n],
             kdfu: false,
+            from_dfu: false,
         },
         arm: false,
         a11: false,
@@ -36,7 +37,6 @@ fn ipad6() -> Device {
 /// What `orchard install` runs with.
 fn terminal() -> Options {
     Options {
-        recommend_named: true,
         wait_for_start: true,
         from_proxy: true,
         restart_linux: true,
@@ -328,7 +328,7 @@ fn systems(dev_orchard: Orchard) -> Vec<System> {
 
 /// What the terminal's install starts with, before part 4's options.
 fn installs() -> Options {
-    Options { recommend_named: true, wait_for_start: true, settles_storage: true, ..Options::default() }
+    Options { wait_for_start: true, settles_storage: true, ..Options::default() }
 }
 
 /// 10. The device drops off USB on Found while the ramdisk route's files
@@ -1133,7 +1133,7 @@ fn a_pick_without_an_ecid_is_known_again_under_its_ecid() {
     // Two of that kind could be meant (one beside the pick is told of as
     // the same device): nothing tells them apart, and the person chooses again.
     let mut two = flow.clone();
-    two.beside = vec![Other { name: unit.name.clone(), mode: "ios".into(), held_by: None }];
+    two.beside = vec![Other { name: unit.name.clone(), mode: "ios".into(), held_by: None, at: String::new(), id: None }];
     let (two, _) = step(app, two, seen(unit.clone(), UsbMode::Dfu));
     assert!(matches!(two.state, State::Connect) && two.awaits_chosen().is_some(), "{:?}", two.state);
     let (two, _) = run(app, two, vec![Event::ChooseAgain, seen(unit.clone(), UsbMode::Dfu)]);

@@ -28,8 +28,9 @@ pub fn step(cx: &Cx) -> Step {
             }
         }
         State::WaitPwned { device, failed, restarting, .. } => {
-            let now = match (device.routes.kdfu, *restarting) {
-                (true, _) => "Put your iPad in kDFU mode",
+            let now = match (device.routes.kdfu && flow.options.kloader, *restarting) {
+                (true, true) => "Your iPad restarts first",
+                (true, false) => "Put your iPad in kDFU mode",
                 (_, true) => "Your iPad restarts first, then use your board",
                 (_, false) => "Put your iPad in pwned DFU mode with your board",
             };
@@ -50,7 +51,7 @@ pub fn step(cx: &Cx) -> Step {
         },
         State::KdfuPassword { problem, .. } => {
             if cx.local.passwords >= PASSWORDS {
-                return Step::fails(Error::new(Code::NeedsInput, "iOS turned the root password down").hint("Give it with --ios-password-file FILE, or add Orchard's key to root's authorized_keys."));
+                return Step::fails(Error::new(Code::NeedsInput, "iOS didn't accept the root password").hint("Give it with --ios-password-file FILE, or add Orchard's key to root's authorized_keys."));
             }
             // Asked anew when the last one was refused, not while one is on its way.
             let step = Step::new(StepId::KdfuPassword, format!("kdfu password {problem:?}")).ask(Ask::Line { title: "Root password of iOS".into(), secret: true, problem: None, stays: false, busy: false });
@@ -74,6 +75,20 @@ pub fn step(cx: &Cx) -> Step {
         }
         _ => round(cx),
     }
+}
+
+/// How a device that has both ways is started, asked before it leaves its
+/// own system. Not with --yes or in a script: kDFU, as without a question.
+/// (`--no-kloader` is DFU mode, and the flow asks nothing then.) The lit row
+/// is the one that needs nothing more than the cable: kDFU where DFU mode
+/// takes a board of the person's.
+pub fn start_way(cx: &Cx) -> Option<Step> {
+    if !cx.flow.asks_start_way(cx.program.app) || cx.local.kdfu || cx.yes() || cx.program.answers.script {
+        return None;
+    }
+    let rows = vec![("DFU mode".to_owned(), String::new()), ("kDFU".to_owned(), "needs a jailbreak".to_owned())];
+    let on = usize::from(!cx.device().is_some_and(|d| d.routes.from_dfu));
+    Some(Step::new(StepId::StartWay, "start way").ask(Ask::Select { title: "How to start it".into(), rows, on }))
 }
 
 /// The words of a step: its buttons in bold where the list is plain text.
@@ -182,7 +197,7 @@ fn round(cx: &Cx) -> Step {
     // A start that didn't work: once more, or not.
     if failed && !cx.local.retried {
         let title = didnt;
-        let rows = vec![("Try again".to_owned(), "DFU mode once more".to_owned()), ("Leave".to_owned(), String::new())];
+        let rows = vec![("Try again".to_owned(), "enter DFU mode again".to_owned()), ("Leave".to_owned(), String::new())];
         return Step::new(StepId::StartFailed, "start failed").ask(Ask::Select { title, rows, on: 0 });
     }
     let buttons = Options { skip_recovery: true, ..flow.options.clone() };
@@ -270,6 +285,8 @@ pub fn act(cx: &Cx, step: &Step, answer: Answer) -> Act {
     let flow = cx.flow;
     let buttons = || Event::SetOptions(Options { skip_recovery: true, ..flow.options.clone() });
     match (step.id, answer) {
+        (StepId::StartWay, Answer::Row(0)) => Act::send([Event::SetOptions(Options { kloader: false, ..flow.options.clone() })]),
+        (StepId::StartWay, Answer::Row(_)) => Act::local(Local { kdfu: true, ..cx.local.clone() }),
         // Through recovery, also after the buttons were the way before.
         (StepId::DfuWay, Answer::Row(0)) if flow.options.skip_recovery => Act::send([Event::SetOptions(Options { skip_recovery: false, ..flow.options.clone() }), Event::Continue]),
         (StepId::DfuWay, Answer::Row(0)) => Act::send([Event::Continue]),
@@ -344,7 +361,7 @@ mod tests {
         flow.state = State::DfuAgain { device: device(), why: Again::Retry, seen: Some(UsbMode::Normal), recovery: None, again: false, awaits_start: true, by_hand: false, started: false };
         flow.start_problem = Some("it restarted normally instead".into());
         let step = view(&flow, &program(App::Installer), &Local::default());
-        assert!(matches!(&step.ask, Ask::Select { title, rows, .. } if title == "Starting your iPad didn't work" && rows[0] == ("Try again".into(), "DFU mode once more".into())), "{step:?}");
+        assert!(matches!(&step.ask, Ask::Select { title, rows, .. } if title == "Starting your iPad didn't work" && rows[0] == ("Try again".into(), "enter DFU mode again".into())), "{step:?}");
         let cx = Cx { flow: &flow, program: &program(App::Installer), local: &Local::default() };
         let tried = act(&cx, &step, Answer::Row(0)).local.expect("remembered");
         // Back in iPadOS: which way is asked, not the buttons taken unasked.
@@ -391,9 +408,8 @@ mod tests {
     fn a_failed_start_of_the_ramdisk_is_named_as_it_ran_and_said_once() {
         use orchard_flow::{Access, Helper, Version};
         let mut device = device();
-        device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
+        device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
         let mut flow = round(None, false, false);
-        flow.options.recommend_named = true;
         flow.ramdisk_through_pongo = Some(Vec::new());
         // As it ran.
         flow.state = State::WaitingForIpados { device: device.clone(), slow: false };
@@ -435,6 +451,6 @@ mod tests {
         flow.runs = Some("Debian".into());
         flow.linux_password = Some(orchard_flow::LinuxPassword { user: Some("tablet".into()), problem: Some(orchard_flow::NOT_THE_PASSWORD.into()), ..Default::default() });
         let step = view(&flow, &program(App::Installer), &Local::default());
-        assert_eq!(step.ask, Ask::Line { title: "Password for tablet on Debian".into(), secret: true, problem: Some("That's not the password".into()), stays: true, busy: false });
+        assert_eq!(step.ask, Ask::Line { title: "Password for tablet on Debian".into(), secret: true, problem: Some("Wrong password".into()), stays: true, busy: false });
     }
 }

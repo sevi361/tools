@@ -208,12 +208,13 @@ pub fn numbered(steps: &[String], room: usize) -> Vec<String> {
     rows
 }
 
-/// "2 minutes", as a person says it.
+/// "41 seconds", "19m 31s": how long a step took, to the second; from a
+/// minute on in minutes and seconds.
 pub fn spoken(time: Duration) -> String {
-    let count = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    match time.as_secs() {
-        secs @ 0..=89 => count(secs.max(1), "second"),
-        secs => count((secs + 30) / 60, "minute"),
+    match time.as_secs().max(1) {
+        1 => "1 second".to_owned(),
+        secs if secs < 60 => format!("{secs} seconds"),
+        secs => format!("{}m {}s", secs / 60, secs % 60),
     }
 }
 
@@ -383,6 +384,20 @@ impl List {
         self
     }
 
+    /// Takes over the rows as they are now; whether that changed. The lit
+    /// one stays lit, wherever it went.
+    pub fn now(&mut self, rows: &[(String, String, Option<String>)], asks: &[usize]) -> bool {
+        if self.rows == rows || rows.iter().all(|row| row.2.is_some()) {
+            return false;
+        }
+        let lit = self.rows[self.on].clone();
+        let there = rows.get(self.on) == Some(&lit);
+        let on = if there { self.on } else { rows.iter().position(|row| *row == lit).unwrap_or(self.on.min(rows.len() - 1)) };
+        (self.rows, self.asks) = (rows.to_vec(), asks.to_vec());
+        self.on = if self.can(on) { on } else { self.rows.iter().position(|row| row.2.is_none()).unwrap_or(on) };
+        true
+    }
+
     /// With row `on` lit to begin with, where it can be taken.
     pub fn at(mut self, on: usize) -> List {
         if on < self.rows.len() && self.can(on) {
@@ -412,7 +427,7 @@ impl Widget for List {
             let hint = term::cut_end(off.as_ref().unwrap_or(hint), left);
             let name = format!("{name}{}", " ".repeat(names - term::text_width(name)));
             let (mark, name) = match (off, i == self.on) {
-                (Some(_), _) => (ink(TRACK, "·"), ink(MUTED, &name)),
+                (Some(_), _) => (ink(TRACK, "○"), ink(MUTED, &name)),
                 (None, on) => (Look.radio_symbol(&ThemeState::Active, on), ink(if on { TITLE } else { SUB }, &name)),
             };
             format!("  {mark} {name}   {}", ink(MUTED, &hint))
@@ -1231,7 +1246,7 @@ fn shown(text: &str) {
 }
 
 /// The Storage question's row for a disk file, and its answer.
-pub const DISK_FILE: &str = "A disk file on this computer";
+pub const DISK_FILE: &str = "Install from host disk";
 
 /// How the question where a system goes was answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1640,8 +1655,8 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
-    fn a_time_as_a_person_says_it() {
-        for (secs, said) in [(0, "1 second"), (41, "41 seconds"), (89, "89 seconds"), (90, "2 minutes"), (149, "2 minutes"), (150, "3 minutes")] {
+    fn a_time_is_said_to_the_second() {
+        for (secs, said) in [(0, "1 second"), (41, "41 seconds"), (59, "59 seconds"), (60, "1m 0s"), (90, "1m 30s"), (104, "1m 44s"), (1171, "19m 31s")] {
             assert_eq!(spoken(Duration::from_secs(secs)), said);
         }
     }
@@ -1838,7 +1853,7 @@ pub(crate) mod tests {
         let row = |name: &str, hint: &str, off: Option<&str>| (name.to_owned(), hint.to_owned(), off.map(str::to_owned));
         let rows = [row("Omarchy A", "the tablet desktop", None), row("Debian", "", Some("needs 16 GB")), row("Alpine", "minimal", None)];
         let mut list = List::new("System", &rows).unwrap();
-        assert_eq!(list.rows(60).iter().map(|row| console::strip_ansi_codes(row).trim_end().to_owned()).collect::<Vec<_>>(), ["◆  System", "│  ● Omarchy A   the tablet desktop", "│  · Debian      needs 16 GB", "│  ○ Alpine      minimal", "└"]);
+        assert_eq!(list.rows(60).iter().map(|row| console::strip_ansi_codes(row).trim_end().to_owned()).collect::<Vec<_>>(), ["◆  System", "│  ● Omarchy A   the tablet desktop", "│  ○ Debian      needs 16 GB", "│  ○ Alpine      minimal", "└"]);
         // What can't be taken is passed over, and the ends don't wrap.
         assert_eq!(types(&ui, &input, &mut list, &[DOWN, DOWN, "\r"]), Some(Some(2)));
         assert_eq!(written.shows(), ["◇  System", "│  Alpine", "│", ""]);
@@ -1846,7 +1861,7 @@ pub(crate) mod tests {
         assert_eq!(types(&ui, &input, &mut List::new("System", &rows).unwrap(), &[UP, "\x1b"]), Some(None));
         assert_eq!(written.shows()[3..], ["■  System", "│", ""]);
         assert_eq!(types(&ui, &input, &mut List::new("Version", &rows).unwrap().asking(&[0]), &["\r"]), Some(Some(0)));
-        assert_eq!(written.shows()[5..], ["◆  Version", "│  ● Omarchy A   the tablet desktop", "│  · Debian      needs 16 GB", "│  ○ Alpine      minimal", "└", ""]);
+        assert_eq!(written.shows()[5..], ["◆  Version", "│  ● Omarchy A   the tablet desktop", "│  ○ Debian      needs 16 GB", "│  ○ Alpine      minimal", "└", ""]);
         assert!(List::new("System", &rows[1..2]).is_none());
     }
 

@@ -6,7 +6,7 @@
 //! The real host opens the protocol modules of the usb crate.
 use crate::gaster::{self, Executable};
 use orchard_cache::store::Store;
-use orchard_usb::dfu::{Dfu, Pwned, Status};
+use orchard_usb::dfu::{Dfu, Ending, Pwned, Status};
 use orchard_usb::m1n1::Proxy;
 use orchard_usb::pongo::{Output, Pongo};
 use orchard_usb::recovery::Recovery;
@@ -133,6 +133,12 @@ pub trait DfuMode {
     fn abort(&mut self, timeout: Duration) -> Result<(), Error>;
     fn reset(&mut self) -> Result<(), Error>;
     fn send(&mut self, image: &[u8], timeout: Duration) -> Result<(), Error>;
+    /// Sends `image` to a boot ROM (`version`) still in the session gaster
+    /// left, and lets the device end the upload itself; see
+    /// [`Dfu::send_entered`].
+    fn send_entered(&mut self, _version: &str, _image: &[u8], _timeout: Duration) -> Result<Ending, Error> {
+        Ok(Ending::NotSent)
+    }
     /// Starts `image` on a boot ROM an exploit has run on. Such a boot ROM
     /// takes an image in its own way, which differs from [`DfuMode::send`].
     fn start_pwned(
@@ -158,6 +164,9 @@ impl DfuMode for Dfu {
     }
     fn send(&mut self, image: &[u8], timeout: Duration) -> Result<(), Error> {
         Dfu::send(self, image, timeout)
+    }
+    fn send_entered(&mut self, version: &str, image: &[u8], timeout: Duration) -> Result<Ending, Error> {
+        Dfu::send_entered(self, version, image, timeout)
     }
     fn start_pwned(
         &mut self,

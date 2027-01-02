@@ -28,6 +28,8 @@ pub(crate) enum Target {
     VendorInterface,
     /// 0x80 in: GET_DESCRIPTOR and its kin.
     StandardDevice,
+    /// 0x81 in: GET_INTERFACE.
+    StandardInterface,
 }
 
 /// A control request. `wIndex` is zero in every protocol here.
@@ -56,6 +58,9 @@ pub(crate) trait Usb {
     /// Resets the device's port. The device enumerates again afterwards, so
     /// this handle is of no further use.
     fn reset(&mut self) -> Result<(), Fault>;
+    /// Whether the host still lists the device this handle was opened on. One
+    /// that left and came back is another.
+    fn present(&mut self) -> Result<bool, Fault>;
 }
 
 pub(crate) trait Serial {
@@ -102,6 +107,7 @@ pub(crate) fn expect_mode(device: &Device, mode: Mode) -> Result<(), Fault> {
 /// An opened device on the real USB host.
 pub(crate) struct Port {
     device: nusb::Device,
+    id: nusb::DeviceId,
     bulk: Option<nusb::Endpoint<Bulk, Out>>,
     /// Interface 0, held while the port is open. Linux wants the interface
     /// claimed before requests addressed to it ("did not claim interface 0
@@ -153,6 +159,7 @@ impl Port {
         };
         Ok(Port {
             device: opened,
+            id: info.id(),
             bulk,
             _interface: interface,
         })
@@ -174,13 +181,13 @@ impl Port {
             .find(|info| Mode::from_ids(info.vendor_id(), info.product_id()) == Some(mode) && location(info) == device.location)
             .ok_or_else(|| Fault::new(Kind::Disconnected, format!("no {} device at {}", mode.as_str(), device.location)))?;
         let opened = crate::error::open_device(&info).map_err(|refused| held(refused, &device.location))?;
-        Ok(Port { device: opened, bulk: None, _interface: None })
+        Ok(Port { device: opened, id: info.id(), bulk: None, _interface: None })
     }
 
     /// A device opened and its interface claimed by the caller.
     #[cfg(target_os = "linux")]
-    pub fn claimed(device: nusb::Device, interface: nusb::Interface) -> Port {
-        Port { device, bulk: None, _interface: Some(interface) }
+    pub fn claimed(device: nusb::Device, id: nusb::DeviceId, interface: nusb::Interface) -> Port {
+        Port { device, id, bulk: None, _interface: Some(interface) }
     }
 }
 
@@ -213,6 +220,7 @@ fn split(target: Target) -> (ControlType, Recipient) {
         Target::VendorDevice => (ControlType::Vendor, Recipient::Device),
         Target::VendorInterface => (ControlType::Vendor, Recipient::Interface),
         Target::StandardDevice => (ControlType::Standard, Recipient::Device),
+        Target::StandardInterface => (ControlType::Standard, Recipient::Interface),
     }
 }
 
@@ -279,6 +287,10 @@ impl Usb for Port {
             Err(e) => Err(e.into()),
         }
     }
+
+    fn present(&mut self) -> Result<bool, Fault> {
+        Ok(nusb::list_devices().wait()?.any(|info| info.id() == self.id))
+    }
 }
 
 /// Fakes for the protocol tests: they record what was sent and replay
@@ -308,6 +320,8 @@ pub(crate) mod fake {
         pub replies: VecDeque<Vec<u8>>,
         /// A control OUT request number that fails as a disconnect.
         pub fail_out: Option<u8>,
+        /// The device leaves USB after a control IN request with this number.
+        pub leaves_after: Option<u8>,
         /// A control transfer's zero-based place in the log, and its failure.
         pub fail_at: Option<(usize, Kind)>,
     }
@@ -361,6 +375,11 @@ pub(crate) mod fake {
         fn reset(&mut self) -> Result<(), Fault> {
             self.log.borrow_mut().push(Op::Reset);
             Ok(())
+        }
+
+        fn present(&mut self) -> Result<bool, Fault> {
+            let gone = |op: &Op| matches!(op, Op::In(r, _) if Some(r.request) == self.leaves_after);
+            Ok(!self.log.borrow().iter().any(gone))
         }
     }
 

@@ -321,7 +321,7 @@ fn take_system<'a>(executor: &Executor, listed: &'a [crate::distributions::Distr
         orchard_cache::Error::new(orchard_cache::Code::NotFound, format!("orchard lists no system {id} (it lists {})", known.join(", ")))
     })?;
     let picked = found.system.pick(channel);
-    if channel.is_some_and(|c| c != picked) {
+    if channel.is_some_and(|c| found.system.named(c).is_none()) {
         return Err(orchard_cache::Error::new(orchard_cache::Code::NotFound, format!("{} has no {} channel", found.system.name, channel.unwrap_or_default().name())));
     }
     executor.set_system(&found.repository, found.tags.as_deref(), picked);
@@ -615,6 +615,22 @@ struct Driver<O: Observer> {
     /// The disk file the Storage question's answer installs into.
     disk_offer: Option<crate::disk_file::DiskFile>,
     observer: O,
+}
+
+/// Whether a device in its own iOS may still turn out to be the one the
+/// flags name (by ECID, by board): it has told neither yet. One that told
+/// its ECID and no board is of none we know.
+fn may_be_named(by_ecid: bool, by_board: bool, told_ecid: bool, told_board: bool) -> bool {
+    !told_ecid && (by_ecid || (by_board && !told_board))
+}
+
+#[cfg(test)]
+#[test]
+fn a_device_that_told_nothing_yet_may_be_the_named_one() {
+    assert!(may_be_named(true, false, false, false) && may_be_named(false, true, false, false));
+    assert!(!may_be_named(false, true, false, true), "its board is known: it is compared");
+    assert!(!may_be_named(false, true, true, false) && !may_be_named(true, true, true, true), "it told which one it is");
+    assert!(!may_be_named(false, false, false, false), "nothing was named");
 }
 
 impl<O: Observer> Driver<O> {
@@ -1062,7 +1078,13 @@ impl<O: Observer> Driver<O> {
                     // `launch --disk`): nothing starts the installed system's
                     // entries, so any m1n1 that starts on the board will do.
                     let launches = self.app == App::Launcher && !next.options.stop_in_dfu;
-                    let purpose = if launches { crate::ibss::ArmUse::Launch } else { crate::ibss::ArmUse::Install };
+                    // A round for the helper (the 32-bit resize): Apple's
+                    // restore system follows kDFU, not m1n1.
+                    let after = match &next.state {
+                        orchard_flow::State::EnteringKdfu { why, .. } | orchard_flow::State::KdfuPassword { why, .. } if !why.installs() => crate::kloader::After::Ramdisk,
+                        _ if launches => crate::kloader::After::M1n1(crate::ibss::ArmUse::Launch),
+                        _ => crate::kloader::After::M1n1(crate::ibss::ArmUse::Install),
+                    };
                     let (executor, events, password) = (self.executor.clone(), self.events.clone(), password.clone());
                     std::thread::spawn(move || {
                         let (Some(udid), Some(board)) = (udid, board) else {
@@ -1076,7 +1098,7 @@ impl<O: Observer> Driver<O> {
                             lines.push(step.to_owned());
                             let _ = events.send(Event::StartLog("kloader".into(), lines.clone()));
                         };
-                        let outcome = crate::kloader::enter(&executor, &udid, &board, &ecid, purpose, password.map(|p| p.expose().to_owned()), &say);
+                        let outcome = crate::kloader::enter(&executor, &udid, &board, &ecid, after, password.map(|p| p.expose().to_owned()), &say);
                         orchard_cache::note!("{} kdfu: {outcome:?}", crate::install::stamp());
                         let _ = events.send(match outcome {
                             crate::kloader::Outcome::Launched => Event::KdfuLaunched,
@@ -1363,7 +1385,19 @@ impl<O: Observer> Driver<O> {
                         // it was started for again.
                         if flow.chosen != chosen {
                             chosen = flow.chosen.clone();
-                            let port = chosen.as_ref().and_then(|id| watcher.location(id)).map(str::to_owned);
+                            let by_port = chosen.as_ref().and_then(orchard_flow::picked_port).map(str::to_owned);
+                            let port = by_port.clone().or_else(|| chosen.as_ref().and_then(|id| watcher.location(id)).map(str::to_owned));
+                            // Picked by its port: no other device's news
+                            // counts any more, and what this one said
+                            // already is told (again) at once.
+                            if let Some(port) = &by_port {
+                                pending.retain(|id, _| watcher.location(id) == Some(port.as_str()));
+                                if let Some(seen) = watcher.at(port) {
+                                    let event = Event::Attached { device: seen.device.clone(), mode: seen.mode };
+                                    let long_ago = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
+                                    pending.insert(seen.device.id.clone(), (event, long_ago));
+                                }
+                            }
                             match narrowed(&only_given, chosen.as_ref(), port.as_deref()) {
                                 Some(only) => {
                                     named_at = if chosen.is_some() { port } else { None };
@@ -1433,7 +1467,7 @@ impl<O: Observer> Driver<O> {
                         // it. The flow decides what is done about it.
                         if flow.options.reconnects {
                             let elsewhere: Vec<String> = self.held.elsewhere().map(str::to_owned).collect();
-                            let quiet = devices.iter().filter(|d| d.mode == orchard_usb::Mode::Normal && !d.approval_pending && !elsewhere.contains(&d.location)).find(|d| {
+                            let quiet = devices.iter().filter(|d| d.mode == orchard_usb::Mode::Normal && !d.approval_pending && !elsewhere.contains(&d.location) && self.only.as_ref().is_none_or(|only| only.at_requested_port(d))).find(|d| {
                                 d.identity.udid.as_ref().is_some_and(|u| plugged.contains(u) && !watcher.knows(u) && failed.contains(u) && !self.in_ramdisk(u))
                             });
                             let now = self.given_up.seen(&crate::silent::Host, quiet, Instant::now());
@@ -1467,7 +1501,7 @@ impl<O: Observer> Driver<O> {
                         // A device that does not tell its ECID (the installed
                         // system, Pongo) is the named one at the port it was at.
                         if let Some(only) = &self.only {
-                            let told = devices.iter().find(|d| watcher.ecid(d).is_some_and(|ecid| only.is(d, Some(&ecid))) && only.board_is(crate::board_of(&catalog, d).as_deref()));
+                            let told = devices.iter().find(|d| watcher.ecid(d).is_some_and(|ecid| only.is(d, Some(&ecid))) && only.board_is(watcher.board_of(&catalog, d).as_deref()));
                             if let Some(device) = told {
                                 named_at = Some(device.location.clone());
                             }
@@ -1482,14 +1516,20 @@ impl<O: Observer> Driver<O> {
                             self.only.as_ref().is_none_or(|only| {
                                 let ecid = watcher.ecid(d);
                                 // --device: of that board too, as far as it tells.
-                                (only.is(d, ecid.as_deref()) && only.board_is(crate::board_of(&catalog, d).as_deref())) || (ecid.is_none() && named_at.as_deref() == Some(d.location.as_str()))
+                                (only.is(d, ecid.as_deref()) && only.board_is(watcher.board_of(&catalog, d).as_deref())) || (ecid.is_none() && named_at.as_deref() == Some(d.location.as_str()))
                             })
                         });
-                        // Who else has the run's device open, where there is exactly one.
+                        // Who else has the run's device open: the one it is for, whatever
+                        // else is connected; before that, the only one there is.
+                        let own = flow.state.device().map(|device| &device.id).or(flow.chosen.as_ref());
+                        let used = match own {
+                            Some(id) => named.iter().find(|d| watcher.is_target(d, id)),
+                            None => named.first().filter(|_| named.len() == 1),
+                        };
                         if !using_asked && Instant::now() >= using_next {
                             using_next = Instant::now() + Duration::from_secs(1);
-                            match named.as_slice() {
-                                [device] => {
+                            match used {
+                                Some(device) => {
                                     using_asked = true;
                                     let (tx, location) = (using_tx.clone(), device.location.clone());
                                     std::thread::spawn(move || drop(tx.send(crate::using::program(&location))));
@@ -1502,10 +1542,9 @@ impl<O: Observer> Driver<O> {
                         // shows up: until then it is not known to be another.
                         let asked = |d: &orchard_usb::Device| {
                             d.mode == orchard_usb::Mode::Normal
-                                && self.only.as_ref().is_some_and(|only| only.ecid.is_some())
-                                && watcher.ecid(d).is_none()
+                                && self.only.as_ref().is_some_and(|only| may_be_named(only.ecid.is_some(), only.board.is_some(), watcher.ecid(d).is_some(), watcher.board_of(&catalog, d).is_some()))
                         };
-                        // A device in iOS that has yet to tell its ECID may be the
+                        // A device in iOS that has yet to tell its ECID or board may be the
                         // named one: until it has, the others are not reported as
                         // all there is ("the device you named is not among these").
                         let unidentified = devices.iter().any(|d| asked(d));
@@ -1686,6 +1725,14 @@ impl<O: Observer> Driver<O> {
                             ready.push(pending.remove(&id).unwrap().0);
                         }
                         for event in ready {
+                            // Picked by its port in this very look: only the
+                            // device there is heard.
+                            let elsewhere = |id: &orchard_flow::DeviceId, port: &str| watcher.location(id) != Some(port);
+                            if let (Event::Attached { device, .. }, Some(port)) = (&event, flow.chosen.as_ref().and_then(orchard_flow::picked_port)) {
+                                if elsewhere(&device.id, port) {
+                                    continue;
+                                }
+                            }
                             self.observer.usb(&event);
                             // The companion and the install system are the installer's; the
                             // launcher leaves them alone (an installer may be running too).
@@ -1825,7 +1872,7 @@ impl<O: Observer> Driver<O> {
             }
             // User input and work results, as they come; USB every half second.
             match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(_) if await_ios.is_some() => {}
+                Ok(event) if await_ios.is_some() && !matches!(event, Event::Told(_)) => drop(event),
                 Ok(Event::QuitUser) => {
                     if let Some((pid, name)) = &flow.used_by {
                         crate::using::quit(*pid, name);
@@ -1867,14 +1914,14 @@ fn listed_devices(
             let name = name
                 .or_else(|| crate::identify(catalog, d).map(|s| s.device.name).filter(|n| !n.starts_with("Unknown")))
                 .or_else(|| watcher.told_product(d).and_then(|p| catalog.board_for_product(&p).ok()).map(|b| b.display_name))
-                .or_else(|| d.product.clone().filter(|p| !p.starts_with("Apple Mobile Device")))
+                .or_else(|| d.product.clone().filter(|p| !p.starts_with("Apple Mobile Device") && d.mode != orchard_usb::Mode::M1n1))
                 .unwrap_or_else(|| "Apple device".into());
             let mode = match d.mode {
                 orchard_usb::Mode::Normal if name.starts_with("iPad") => "ipados",
                 orchard_usb::Mode::Normal => "ios",
                 mode => mode.as_str(),
             };
-            orchard_flow::Other { name, mode: mode.into(), held_by: None }
+            orchard_flow::Other { name, mode: mode.into(), held_by: None, at: d.location.clone(), id: watcher.at(&d.location).map(|seen| seen.device.id.clone()) }
         })
         .collect()
 }
@@ -2060,10 +2107,10 @@ mod timer_tests {
     fn the_ramdisk_files_stay_wanted_while_the_flow_holds_them() {
         use orchard_flow::{step, Helper, UsbMode};
         let app = App::Installer;
-        let options = orchard_flow::Options { recommend_named: true, wait_for_start: true, settles_storage: true, ..Default::default() };
+        let options = orchard_flow::Options { wait_for_start: true, settles_storage: true, ..Default::default() };
         let mut device = crate::demo::device();
         device.os = orchard_flow::OsVersion::Exact(orchard_flow::Version(16, 5, 0));
-        device.routes.access.insert(0, orchard_flow::Access { named: true, helper: Helper::Ramdisk, versions: vec![(orchard_flow::Version(12, 0, 0), None)] });
+        device.routes.access.insert(0, orchard_flow::Access { named: false, helper: Helper::Ramdisk, versions: vec![(orchard_flow::Version(12, 0, 0), None)] });
         let mut flow = Flow { options: options.clone(), ..Flow::new() };
         assert!(!wants_ramdisk(&flow));
         for event in [Event::Started, Event::Attached { device: device.clone(), mode: UsbMode::Normal }] {
@@ -2150,5 +2197,29 @@ mod demo_tests {
         options.system = Some("omarchy-a".into());
         options.index = Some("file:///x/index.toml".into());
         assert_eq!(start_demo(options, Quiet).unwrap().executor.index(), "file:///x/index.toml");
+    }
+
+    /// tools#439: `--channel dev` and `edge` name the system's newest build,
+    /// whichever of the two it calls it.
+    #[test]
+    fn dev_and_edge_name_the_same_channel_of_a_named_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = Options::new(App::Installer);
+        options.cache = dir.path().to_owned();
+        options.system = Some("omarchy-a".into());
+        let taken = |options: &mut Options, has: &str, asked: &str| {
+            let list = format!("schema = 1\n[[distribution]]\nid = \"omarchy-a\"\nname = \"Omarchy A\"\nrepository = \"OrchardLinux/omarchy-a\"\nchannels = [{{ name = \"stable\" }}{has}]\n");
+            options.channel = orchard_flow::Channel::parse(asked);
+            executor_for(options, &crate::distributions::parse(&list).unwrap()).map(|e| e.index()).map_err(|e| e.to_string())
+        };
+        for (own, asked, channel) in [("edge", "dev", orchard_flow::Channel::Edge), ("dev", "edge", orchard_flow::Channel::Dev)] {
+            let index = crate::distributions::index_ref("OrchardLinux/omarchy-a", None, channel);
+            assert_eq!(taken(&mut options, &format!(", {{ name = \"{own}\" }}"), asked), Ok(index));
+        }
+        // One it really lacks is still refused.
+        for (has, asked) in [(", { name = \"edge\" }", "nightly"), ("", "dev")] {
+            let refused = taken(&mut options, has, asked).unwrap_err();
+            assert!(refused.contains(&format!("Omarchy A has no {asked} channel")), "{refused}");
+        }
     }
 }

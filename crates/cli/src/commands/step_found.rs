@@ -11,7 +11,9 @@ use orchard_flow::rules::{self, Choice, FoundView, Next, Storage};
 use orchard_flow::{Device, Event, Helper, OsVersion, State, UsbMode};
 
 /// The way for a device whose storage was split by an earlier install.
-const SKIP: &str = "Skip this step";
+const SKIP: &str = "Use existing partitions";
+/// The Storage question's title.
+const WHERE: &str = "Where to install";
 const A11: &str = "If this iPhone had a passcode since its last restore, even one that was turned off again, iOS may stop starting and need a restore, which erases it.";
 
 pub fn step(cx: &Cx) -> Step {
@@ -64,10 +66,10 @@ fn asked(cx: &Cx, device: &Device, mode: UsbMode, confirm_skip: bool, restart: b
     }
     if confirm_skip {
         let told = vec![
-            format!("{name} can only be installed into storage that has been split off for it. That happens once, during the first install."),
-            cx.says("Only skip it if this iPad has been set up before."),
+            format!("{name} needs partitions of its own. They are made when the storage is split, during the first install."),
+            cx.says("Only go on if this iPad was set up before."),
         ];
-        return Step::new(StepId::SkipConfirm, "skip?").ask(Ask::Pick { title: "Skip this step?".into(), told, names: vec!["Don't skip".into(), "Skip".into()] });
+        return Step::new(StepId::SkipConfirm, "skip?").ask(Ask::Pick { title: format!("{SKIP}?"), told, names: vec!["Go back".into(), "Use them".into()] });
     }
     if flow.confirming_a11 {
         let rows = vec![("Yes, or not sure".to_owned(), "leave".to_owned()), ("No, never".to_owned(), "go on".to_owned())];
@@ -75,14 +77,18 @@ fn asked(cx: &Cx, device: &Device, mode: UsbMode, confirm_skip: bool, restart: b
     }
     let view = rules::found(orchard_flow::App::Installer, &flow.options, device, mode, restart);
     let starting = cx.says("Starting your iPad");
-    // Less than the system needs is no size for it.
-    if let Some(Some(gb)) = answers.split.filter(|size| size.is_some_and(|gb| gb < flow.space.minimum_gb())) {
+    // Less than the system needs is no size for it. (A run that only makes
+    // room has no system: any size goes, 0 gives it all back.)
+    if let Some(Some(gb)) = answers.split.filter(|size| !flow.options.only_room && size.is_some_and(|gb| gb < flow.space.minimum_gb())) {
         return Step::fails(Error::new(Code::InvalidInput, format!("{name} needs {} GB, not {gb}", flow.space.minimum_gb())).hint("Nothing was changed."));
     }
     // The install's worker opens its install system by itself. (One the
     // person was asked to restart says so below.)
     if mode == UsbMode::Install && !restart && !flow.options.stop_in_dfu {
         return Step::waiting("found install", starting);
+    }
+    if let Some(step) = super::step_dfu::start_way(cx) {
+        return step;
     }
     // The one thing the screen offers goes without a question.
     // (Where only room is made, the way to make it is asked first.)
@@ -190,20 +196,20 @@ pub fn storage(cx: &Cx, rows: &[Choice<Storage>], key: String, confirms: bool) -
     let on = rows.iter().position(|row| row.selected).unwrap_or(0);
     let rows = rows.iter().map(|row| {
         let (name, hint) = words(cx, row.value);
-        let off = (!row.available).then(|| hint.clone());
+        let off = (!row.available).then(|| "not available".to_owned());
         (name, hint, off)
     });
-    Step::new(StepId::Wish, key).ask(Ask::List { title: "Storage".into(), rows: rows.collect(), asks, on })
+    Step::new(StepId::Wish, key).ask(Ask::List { title: WHERE.into(), rows: rows.collect(), asks, on })
 }
 
 /// A row's name and what it means.
 fn words(cx: &Cx, row: Storage) -> (String, String) {
-    let (os, name) = (cx.os(), cx.system());
+    let os = cx.os();
     match row {
-        Storage::Split => ("Split the storage".to_owned(), format!("{os} gives up space for {name}")),
-        Storage::Erase => (format!("Erase {os}"), "everything on it goes".to_owned()),
+        Storage::Split => ("Split storage".to_owned(), format!("keeps {os}, apps and data")),
+        Storage::Erase => (format!("Erase {os}"), "deletes all apps and data".to_owned()),
         Storage::DiskFile => (super::prompts::DISK_FILE.to_owned(), cx.says("iPadOS stays as it is")),
-        Storage::Skip => (SKIP.to_owned(), cx.says("only if this iPad has been set up before")),
+        Storage::Skip => (SKIP.to_owned(), "if storage is already split".to_owned()),
     }
 }
 
@@ -254,7 +260,7 @@ pub fn erase_notes(cx: &Cx) -> Vec<String> {
     let (os, word) = (cx.os(), cx.word());
     let mut notes = vec![
         format!("**Back up your {word} first.** To get {os} back, restore it with Finder or Apple Devices."),
-        format!("From then on your {word} only starts with a computer: orchard launch."),
+        format!("After that, your {word} needs a computer to start: orchard launch."),
     ];
     if cx.flow.touch_id_calibrated() {
         notes.push(format!("Touch ID in Linux needs this {word}'s **FSCl.bin**. Save it from {os} first: only restoring {os} brings it back."));
@@ -316,13 +322,13 @@ fn route(cx: &Cx, device: &Device, runs: bool, choices: &[Helper], view: &FoundV
         if helper == Helper::Ramdisk {
             return Step::fails(Error::new(Code::Unsupported, format!("the ramdisk doesn't start on the {}", short(device))));
         }
-        let said = format!("{} doesn't work on this {} with its {}, so another way is taken.", route_name(helper), cx.word(), cx.os());
+        let said = format!("{} doesn't work on this {} with {}. Using another method instead.", route_name(helper), cx.word(), cx.os());
         if let Some(first) = choices.first().filter(|_| answers.yes || choices.len() == 1) {
             return take(*first, Some(said));
         }
     }
     let Some(first) = choices.first() else {
-        return Step::fails(Error::new(Code::Unsupported, format!("nothing resizes this {} with the {} it runs", device.name, cx.os())));
+        return Step::fails(Error::new(Code::Unsupported, format!("this {} can't be resized while it runs {}", device.name, cx.os())));
     };
     if choices.len() == 1 || answers.yes {
         return take(*first, None);
@@ -422,7 +428,7 @@ pub fn act(cx: &Cx, step: &Step, answer: Answer) -> Act {
             Some(Storage::Skip) => Act::send([if view.can_skip { Event::Skip } else { Event::Continue }]),
             None => Act::default(),
         },
-        (StepId::SkipConfirm, Answer::Row(1)) => Act::send([Event::ConfirmSkip]).says("storage skipped", "Storage", SKIP),
+        (StepId::SkipConfirm, Answer::Row(1)) => Act::send([Event::ConfirmSkip]).says("storage skipped", WHERE, SKIP),
         (StepId::SkipConfirm, _) => Act::send([Event::CancelSkip]),
         (StepId::EraseOwn, Answer::Word) => Act::send([Event::AskWholeIpad(true), Event::ApproveWholeIpad(true), Event::UseWholeIpad]),
         (StepId::EraseOwn, Answer::Left) => Act::local(local(FoundAsk::Wish)),
@@ -460,30 +466,30 @@ mod tests {
     fn the_storage_question_has_the_same_rows_everywhere() {
         let rows = |flow: &orchard_flow::Flow| match view(flow, &program(App::Installer), &Local::default()).ask {
             Ask::List { title, rows, on, .. } => {
-                assert_eq!(title, "Storage");
+                assert_eq!(title, "Where to install");
                 (rows.iter().map(|(name, ..)| name.clone()).collect::<Vec<_>>(), rows.iter().map(|(.., off)| off.is_none()).collect::<Vec<_>>(), on)
             }
             other => panic!("{other:?}"),
         };
-        let names = ["Split the storage", "Erase iPadOS", "A disk file on this computer", "Skip this step"];
+        let names = ["Split storage", "Erase iPadOS", "Use existing partitions", "Install from host disk"];
         // An iPad running iPadOS: every row.
         assert_eq!(rows(&found(UsbMode::Normal)), (names.map(str::to_owned).to_vec(), vec![true; 4], 0));
         // A 32-bit board in pwned DFU mode: nothing splits or erases it.
         let mut phone = found(UsbMode::PwnedDfu);
-        let old = Device { arm: true, routes: orchard_flow::Routes { access: Vec::new(), boot: vec![orchard_flow::Start::Ibss], kdfu: true }, ..device() };
+        let old = Device { arm: true, routes: orchard_flow::Routes { access: Vec::new(), boot: vec![orchard_flow::Start::Ibss], kdfu: true, from_dfu: false }, ..device() };
         phone.state = State::Found { device: old.clone(), mode: UsbMode::PwnedDfu, confirm_skip: false, restart: false };
         let (shown, can, on) = rows(&phone);
-        assert_eq!((shown, can, on), (names.map(str::to_owned).to_vec(), vec![false, false, true, true], 2));
-        // A greyed row keeps its own words, and can't be taken.
+        assert_eq!((shown, can, on), (names.map(str::to_owned).to_vec(), vec![false, false, true, true], 3));
+        // A greyed row says so, and can't be taken.
         let step = view(&phone, &program(App::Installer), &Local::default());
         let Ask::List { rows: list, .. } = &step.ask else { panic!("{step:?}") };
-        assert_eq!(list[0].2.as_deref(), Some("iPadOS gives up space for Omarchy A"));
+        assert_eq!(list[0].2.as_deref(), Some("not available"));
         let cx = Cx { flow: &phone, program: &program(App::Installer), local: &Local::default() };
         assert!(act(&cx, &step, Answer::Row(0)).send.is_empty() && act(&cx, &step, Answer::Row(0)).local.is_none());
         // The disk file is the flow's event; skipping goes on where the
         // flow has nothing more to ask.
-        assert_eq!(act(&cx, &step, Answer::Row(2)).send, [Event::UseDiskFile]);
-        assert_eq!(act(&cx, &step, Answer::Row(3)).send, [Event::Continue]);
+        assert_eq!(act(&cx, &step, Answer::Row(3)).send, [Event::UseDiskFile]);
+        assert_eq!(act(&cx, &step, Answer::Row(2)).send, [Event::Continue]);
         // The flags still answer it.
         let yes = Program { answers: Answers { yes: true, ..Default::default() }, ..program(App::Installer) };
         assert_eq!(view(&phone, &yes, &Local::default()).send, [Event::Continue]);
@@ -498,7 +504,7 @@ mod tests {
     fn an_ipad_no_helper_fits_is_asked_and_can_be_erased() {
         use orchard_flow::{Access, Helper, OsVersion, Routes, Start, Version};
         let access = vec![Access { named: false, helper: Helper::Dopamine, versions: vec![(Version(15, 0, 0), Some(Version(18, 7, 1)))] }];
-        let pro = Device { os: OsVersion::Exact(Version(26, 2, 0)), routes: Routes { access, boot: vec![Start::Ibss], kdfu: false }, ..device() };
+        let pro = Device { os: OsVersion::Exact(Version(26, 2, 0)), routes: Routes { access, boot: vec![Start::Ibss], kdfu: false, from_dfu: false }, ..device() };
         for mode in [UsbMode::Normal, UsbMode::PwnedDfu] {
             let mut flow = found(mode);
             flow.state = State::Found { device: pro.clone(), mode, confirm_skip: false, restart: false };
@@ -512,13 +518,13 @@ mod tests {
             let cx = Cx { flow: &flow, program: &program(App::Installer), local: &erase };
             assert_eq!(act(&cx, &word, Answer::Word).send, [Event::AskWholeIpad(true), Event::ApproveWholeIpad(true), Event::UseWholeIpad]);
         }
-        // From pwned DFU mode "Skip this step" goes on into the install (it
+        // From pwned DFU mode "Use existing partitions" goes on into the install (it
         // did nothing there).
         let mut flow = found(UsbMode::PwnedDfu);
         flow.state = State::Found { device: pro, mode: UsbMode::PwnedDfu, confirm_skip: false, restart: false };
         let step = view(&flow, &program(App::Installer), &Local::default());
         let cx = Cx { flow: &flow, program: &program(App::Installer), local: &Local::default() };
-        assert_eq!(act(&cx, &step, Answer::Row(3)).send, [Event::Continue]);
+        assert_eq!(act(&cx, &step, Answer::Row(2)).send, [Event::Continue]);
     }
 
     /// The install system couldn't read the storage: the question again,
@@ -533,10 +539,10 @@ mod tests {
         let done = Local { account: super::super::flow_view::AccountAt::Done, ..Local::default() };
         let step = view(&flow, &program(App::Installer), &done);
         let Ask::List { title, rows, on, .. } = &step.ask else { panic!("{step:?}") };
-        assert_eq!((title.as_str(), *on), ("Storage", 2));
-        assert_eq!(rows.iter().map(|(name, _, off)| (name.as_str(), off.is_none())).collect::<Vec<_>>(), [("Split the storage", false), ("Erase iPadOS", false), ("A disk file on this computer", true), ("Skip this step", false)]);
+        assert_eq!((title.as_str(), *on), ("Where to install", 3));
+        assert_eq!(rows.iter().map(|(name, _, off)| (name.as_str(), off.is_none())).collect::<Vec<_>>(), [("Split storage", false), ("Erase iPadOS", false), ("Use existing partitions", false), ("Install from host disk", true)]);
         assert!(step.notices.iter().any(|said| said.what == super::super::flow_view::What::Warn("Storage did not come up within 30 s".into())), "{:?}", step.notices);
-        assert_eq!(super::super::flow_view::act(&flow, &program(App::Installer), &done, &step, Answer::Row(2)).send, [Event::UseDiskFile]);
+        assert_eq!(super::super::flow_view::act(&flow, &program(App::Installer), &done, &step, Answer::Row(3)).send, [Event::UseDiskFile]);
         // Nobody to ask: it ends, and says that nothing was written.
         let yes = Program { answers: Answers { yes: true, password: Some("correct horse".into()), pin: Some("123456".into()), ssh: Some(true), ..Default::default() }, ..program(App::Installer) };
         let Some(End::Failed(error)) = view(&flow, &yes, &done).end else { panic!() };
@@ -556,7 +562,7 @@ mod tests {
         let mut asked = found(UsbMode::Normal);
         asked.state = State::Found { device: device(), mode: UsbMode::Normal, confirm_skip: true, restart: false };
         let step = view(&asked, &program(App::Installer), &Local::default());
-        assert!(matches!(&step.ask, Ask::Pick { title, names, .. } if title == "Skip this step?" && names == &["Don't skip", "Skip"]), "{step:?}");
+        assert!(matches!(&step.ask, Ask::Pick { title, names, .. } if title == "Use existing partitions?" && names == &["Go back", "Use them"]), "{step:?}");
         let cx = Cx { flow: &asked, program: &program(App::Installer), local: &Local::default() };
         assert_eq!(act(&cx, &step, Answer::Row(1)).send, [Event::ConfirmSkip]);
         assert_eq!(act(&cx, &step, Answer::Left).send, [Event::CancelSkip]);
@@ -609,7 +615,7 @@ mod tests {
     fn a_resize_asks_only_how_room_is_made() {
         use super::super::flow_view::EndsAt;
         let mut flow = found(UsbMode::Normal);
-        flow.options = orchard_flow::Options { only_room: true, wait_for_start: true, recommend_named: true, ..Default::default() };
+        flow.options = orchard_flow::Options { only_room: true, wait_for_start: true, ..Default::default() };
         flow.release = None;
         let room = Program { ends: EndsAt::Room, ..program(App::Installer) };
         let step = view(&flow, &room, &Local::default());
@@ -623,12 +629,12 @@ mod tests {
         // unplugged first, and it goes on by itself once they are.
         let palera1n = Local { away: Some(Helper::Palera1n), ..Local::default() };
         let mut crowded = flow.clone();
-        crowded.beside = vec![orchard_flow::Other { name: "iPhone X (Global)".into(), mode: "ios".into(), held_by: None }];
+        crowded.beside = vec![orchard_flow::Other { name: "iPhone X (Global)".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }];
         let unplug = view(&crowded, &room, &palera1n);
         let Ask::Steps { title, note, enter: false, .. } = &unplug.ask else { panic!("{unplug:?}") };
         assert_eq!((title.as_str(), note.as_deref()), ("Unplug your iPhone X", Some("Only the iPad can be connected for this.")));
         assert!(unplug.end.is_none());
-        crowded.beside.push(orchard_flow::Other { name: "iPad".into(), mode: "dfu".into(), held_by: None });
+        crowded.beside.push(orchard_flow::Other { name: "iPad".into(), mode: "dfu".into(), held_by: None, at: String::new(), id: None });
         assert!(matches!(&view(&crowded, &room, &palera1n).ask, Ask::Steps { title, .. } if title == "Unplug the other devices"));
         // Esc leaves it with nothing done.
         let cx = Cx { flow: &crowded, program: &room, local: &palera1n };
@@ -642,6 +648,84 @@ mod tests {
         // In an install the same answer is the flow's.
         let cx = Cx { flow: &flow, program: &program(App::Installer), local: &Local::default() };
         assert!(act(&cx, &step, Answer::Row(app)).end.is_none());
+    }
+
+    /// A 32-bit board running iOS is asked how it starts for an install; a
+    /// resize that its iOS can't take is refused with no question before it.
+    #[test]
+    fn how_it_starts_is_asked_only_where_something_goes_on() {
+        use orchard_flow::{Options, Routes, Start, Version};
+        let phone = Device { arm: true, os: OsVersion::Exact(Version(10, 3, 4)), routes: Routes { access: Vec::new(), boot: vec![Start::Ibss], kdfu: true, from_dfu: false }, ..device() };
+        let mut flow = flow(State::Found { device: phone.clone(), mode: UsbMode::Normal, confirm_skip: false, restart: false });
+        flow.at = Some((phone.id.clone(), UsbMode::Normal));
+        flow.options = Options { wait_for_start: true, ..Default::default() };
+        assert!(flow.asks_start_way(App::Installer) && flow.asks_start_way(App::Launcher));
+        flow.options.only_room = true;
+        assert!(!flow.asks_start_way(App::Installer));
+    }
+
+    /// A resize takes any size, 0 for the whole disk back; an install takes
+    /// none under what its system needs.
+    #[test]
+    fn a_resize_takes_a_size_under_what_a_system_needs() {
+        use super::super::flow_view::EndsAt;
+        let mut flow = found(UsbMode::Normal);
+        let mut install = program(App::Installer);
+        install.answers.split = Some(Some(0));
+        assert!(matches!(view(&flow, &install, &Local::default()).end, Some(End::Failed(_))));
+        flow.options = orchard_flow::Options { only_room: true, wait_for_start: true, ..Default::default() };
+        flow.release = None;
+        let room = Program { ends: EndsAt::Room, ..install };
+        let step = view(&flow, &room, &Local::default());
+        assert!(!matches!(step.end, Some(End::Failed(_))), "{step:?}");
+    }
+
+    /// A 32-bit board in pwned DFU mode: the ramdisk starts from there, with
+    /// no restart into iOS that it would never come back from.
+    #[test]
+    fn a_resize_starts_the_ramdisk_from_a_32_bit_boards_pwned_dfu_mode() {
+        use super::super::flow_view::EndsAt;
+        use orchard_flow::{Access, Routes, Start, Version};
+        let access = vec![Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(1, 0, 0), Some(Version(10, 2, 1)))] }];
+        let phone = Device { arm: true, os: OsVersion::Unknown, routes: Routes { access, boot: vec![Start::Ibss], kdfu: false, from_dfu: false }, ..device() };
+        let mut flow = flow(State::Found { device: phone.clone(), mode: UsbMode::PwnedDfu, confirm_skip: false, restart: false });
+        flow.at = Some((phone.id.clone(), UsbMode::PwnedDfu));
+        flow.options = orchard_flow::Options { only_room: true, wait_for_start: true, ..Default::default() };
+        flow.release = None;
+        let mut room = Program { ends: EndsAt::Room, ..program(App::Installer) };
+        room.answers.access = Some(Helper::Ramdisk);
+        room.answers.split = Some(Some(0));
+        let step = view(&flow, &room, &Local::default());
+        assert!(step.end.is_none() && step.send.last() == Some(&Event::Continue), "{step:?}");
+    }
+
+    /// Running iOS, such a board is asked how it starts, as in every command:
+    /// kDFU goes on to the way to make room, DFU mode waits for the board.
+    /// An iOS that can't be resized is refused with no question before it.
+    #[test]
+    fn a_resize_asks_how_a_32_bit_board_starts_where_it_can_be_resized() {
+        use super::super::flow_view::EndsAt;
+        use orchard_flow::{Access, Options, Routes, Start, Version};
+        let access = vec![Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(1, 0, 0), Some(Version(10, 2, 1)))] }];
+        let at = |version, kloader| {
+            let phone = Device { arm: true, os: OsVersion::Exact(version), routes: Routes { access: access.clone(), boot: vec![Start::Ibss], kdfu: true, from_dfu: false }, ..device() };
+            let mut flow = flow(State::Found { device: phone.clone(), mode: UsbMode::Normal, confirm_skip: false, restart: false });
+            flow.at = Some((phone.id.clone(), UsbMode::Normal));
+            flow.options = Options { only_room: true, wait_for_start: true, kloader, ..Default::default() };
+            flow.release = None;
+            flow
+        };
+        let room = Program { ends: EndsAt::Room, ..program(App::Installer) };
+        let flow = at(Version(9, 3, 5), true);
+        let step = view(&flow, &room, &Local::default());
+        assert!(matches!(&step.ask, Ask::Select { title, on: 1, .. } if title == "How to start it"), "{step:?}");
+        let local = super::super::step_dfu::act(&Cx { flow: &flow, program: &room, local: &Local::default() }, &step, Answer::Row(1)).local.expect("kDFU");
+        assert_ne!(view(&flow, &room, &local).id, StepId::StartWay, "asked once");
+        let sent = super::super::step_dfu::act(&Cx { flow: &flow, program: &room, local: &Local::default() }, &step, Answer::Row(0)).send;
+        assert!(matches!(&sent[..], [Event::SetOptions(Options { kloader: false, .. })]), "{sent:?}");
+        for asks_nothing in [at(Version(9, 3, 5), false), at(Version(10, 3, 4), true)] {
+            assert_ne!(view(&asks_nothing, &room, &Local::default()).id, StepId::StartWay);
+        }
     }
 
     #[test]

@@ -105,12 +105,12 @@ pub fn describe(catalog: &Catalog, board: &Board, ecid: &str) -> Device {
 
 /// The routes that fit a board's chip (routes.toml), for the flow's rules:
 /// the helpers with their iOS versions, and the ways to start it. Read once
-/// per board.
+/// per board of each board data (another Orchard's has its own).
 fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
     use orchard_boards::routes::{self, Kind};
     use std::sync::Mutex;
-    static READ: Mutex<BTreeMap<String, Routes>> = Mutex::new(BTreeMap::new());
-    if let Some(known) = READ.lock().expect("routes lock").get(&board.name) {
+    static READ: Mutex<BTreeMap<std::path::PathBuf, Routes>> = Mutex::new(BTreeMap::new());
+    if let Some(known) = READ.lock().expect("routes lock").get(board.dir()) {
         return known.clone();
     }
     let read = || -> Option<Routes> {
@@ -118,7 +118,7 @@ fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
         // Board data older than routes.toml: palera1n, as it was.
         if !routes::present(catalog) {
             let any = vec![(Version(0, 0, 0), None)];
-            return Some(Routes { access: vec![Access { named: false, helper: Helper::Palera1n, versions: any }], boot: vec![Start::Palera1n], kdfu: false });
+            return Some(Routes { access: vec![Access { named: false, helper: Helper::Palera1n, versions: any }], boot: vec![Start::Palera1n], kdfu: false, from_dfu: false });
         }
         let all = routes::read(catalog).ok()?;
         let version = |v: &routes::Version| Version::parse(&v.to_string());
@@ -137,6 +137,12 @@ fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
                 };
                 let fits = on_chip(offer.route);
                 if fits.is_empty() {
+                    return None;
+                }
+                // On the 32-bit chips the ramdisk is Apple's restore system
+                // as the board's data names it: a board without it has no
+                // such route (as the ibss route without its iBoot firmware).
+                if helper == Helper::Ramdisk && chip.image_format == "img3" && !board.names_inputs(&["RestoreRamDisk", "RestoreKernelCache"]) {
                     return None;
                 }
                 let mut versions = Vec::new();
@@ -177,10 +183,10 @@ fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
             .collect();
         // Entered from its own jailbroken iOS (kloader), where the board says so.
         let kdfu = board.entries.iter().any(|e| e == "kdfu");
-        Some(Routes { access, boot, kdfu })
+        Some(Routes { access, boot, kdfu, from_dfu: false })
     };
     let routes = read().unwrap_or_default();
-    READ.lock().expect("routes lock").insert(board.name.clone(), routes.clone());
+    READ.lock().expect("routes lock").insert(board.dir().to_owned(), routes.clone());
     routes
 }
 
@@ -437,6 +443,11 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// The device that is at this USB port now, where it said which one it is.
+    pub fn at(&self, port: &str) -> Option<&Seen> {
+        self.present.values().find(|seen| self.location(&seen.device.id) == Some(port))
+    }
+
     /// The install system's USB device for `id`, while it is present.
     pub fn install_system(&self, id: &DeviceId) -> Option<&orchard_usb::Device> {
         self.install.get(id)
@@ -463,6 +474,12 @@ impl Watcher {
     /// The model a device running iOS told (lockdown), if it did.
     pub fn told_product(&self, usb: &orchard_usb::Device) -> Option<String> {
         self.told.get(usb.identity.udid.as_deref()?)?.product.clone()
+    }
+
+    /// A listed device's board, as far as it tells: what USB shows, else the
+    /// board of the model it told while running iOS.
+    pub fn board_of(&self, catalog: &Catalog, usb: &orchard_usb::Device) -> Option<String> {
+        board_of(catalog, usb).or_else(|| catalog.board_for_product(&self.told_product(usb)?).ok().map(|b| b.name))
     }
 
     /// Whether this UDID has been asked about.
@@ -574,7 +591,7 @@ impl Watcher {
             let filled;
             let usb = match usb.mode == orchard_usb::Mode::M1n1 && !self.locations.values().any(|at| *at == usb.location) {
                 true => {
-                    filled = orchard_device::m1n1_board::with_board(usb);
+                    filled = orchard_device::m1n1_board::with_board_soon(usb);
                     &filled
                 }
                 false => usb,
@@ -872,6 +889,17 @@ mod tests {
     }
 
     #[test]
+    fn a_device_running_ios_has_the_board_of_the_model_it_told() {
+        let Ok(catalog) = Catalog::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join("orchard").as_path()) else { return };
+        let mut watcher = Watcher::default();
+        let udid = "0123456789abcdef0123456789abcdef01234567";
+        let ios = usb_at(orchard_usb::Mode::Normal, udid, "2-1");
+        assert_eq!(watcher.board_of(&catalog, &ios), None);
+        watcher.learn(udid, lockdown::Answers { product: Some("iPhone5,1".into()), ..Default::default() });
+        assert_eq!(watcher.board_of(&catalog, &ios).as_deref(), Some("n41"));
+    }
+
+    #[test]
     fn a_named_ecid_may_be_typed_in_decimal() {
         // Made up: 0x5f6e7d8c9b, as ideviceinfo prints it.
         let only = Only { ecid: Some("409875614875".into()), location: None, board: None };
@@ -908,6 +936,78 @@ mod tests {
         assert!(w.update(vec![seen("a", UsbMode::Recovery)]).is_empty(), "unchanged: nothing");
         assert!(matches!(w.update(vec![seen("a", UsbMode::Dfu)])[..], [Event::Attached { mode: UsbMode::Dfu, .. }]));
         assert!(matches!(w.update(vec![])[..], [Event::Detached { .. }]));
+    }
+
+    /// In an orchard checkout (`ORCHARD_TEST_DATA`): a 32-bit board has the
+    /// ramdisk route exactly where its boot data names Apple's restore
+    /// system, and every board still has its ways to start.
+    #[test]
+    fn a_32_bit_board_has_the_ramdisk_route_with_its_restore_system() {
+        let Ok(dir) = std::env::var("ORCHARD_TEST_DATA") else {
+            eprintln!("ORCHARD_TEST_DATA is not set; no orchard checkout to read");
+            return;
+        };
+        let catalog = Catalog::open(std::path::Path::new(&dir)).unwrap();
+        let mut with = Vec::new();
+        for name in catalog.boards().unwrap() {
+            let Ok(board) = catalog.board(&name) else { continue };
+            let Ok(chip) = catalog.board_chip(&board) else { continue };
+            if chip.image_format != "img3" {
+                continue;
+            }
+            let routes = routes_of(&catalog, &board);
+            let offered = routes.access.iter().any(|a| a.helper == Helper::Ramdisk);
+            assert_eq!(offered, board.names_inputs(&["RestoreRamDisk", "RestoreKernelCache"]), "{}", board.name);
+            assert!(!routes.boot.is_empty() || !board.has_boot_data(), "{}: the routes file reads", board.name);
+            if offered {
+                with.push(board.name.clone());
+            }
+        }
+        eprintln!("the ramdisk route on: {with:?}");
+        assert!(with.iter().any(|name| name == "n94"), "{with:?}");
+    }
+
+    /// In an orchard checkout (`ORCHARD_TEST_DATA`): every board from A5 to
+    /// A10X that the ramdisk route can serve takes it when nothing is
+    /// chosen, in the window (the plain options) as in the terminal; the
+    /// A11 and later don't.
+    #[test]
+    fn the_ramdisk_route_is_every_boards_default_from_a5_to_a10x() {
+        use orchard_flow::{rules, Options};
+        let Ok(dir) = std::env::var("ORCHARD_TEST_DATA") else {
+            eprintln!("ORCHARD_TEST_DATA is not set; no orchard checkout to read");
+            return;
+        };
+        let catalog = Catalog::open(std::path::Path::new(&dir)).unwrap();
+        let (mut old, mut new, mut later) = (0, 0, 0);
+        for name in catalog.boards().unwrap() {
+            let Ok(board) = catalog.board(&name) else { continue };
+            let Ok(chip) = catalog.board_chip(&board) else { continue };
+            let device = |os| Device { os: OsVersion::Exact(os), ..describe(&catalog, &board, "1") };
+            let takes = |os| rules::helper(&Options::default(), &device(os));
+            match chip.soc.as_str() {
+                _ if chip.image_format == "img3" => {
+                    let serves = board.names_inputs(&["RestoreRamDisk", "RestoreKernelCache"]);
+                    for os in [Version(9, 3, 5), Version(10, 3, 4)] {
+                        assert_eq!(takes(os), serves.then_some(Helper::Ramdisk), "{name}");
+                    }
+                    old += usize::from(serves);
+                }
+                "s5l8960x" | "t7000" | "t7001" | "s8000" | "s8001" | "s8003" | "t8010" | "t8011" => {
+                    for os in [Version(12, 5, 7), Version(14, 8, 0), Version(15, 8, 3)] {
+                        assert_eq!(takes(os), Some(Helper::Ramdisk), "{name}");
+                    }
+                    new += 1;
+                }
+                "t8015" | "t8020" | "t8027" | "t8030" => {
+                    assert_ne!(takes(Version(16, 5, 0)), Some(Helper::Ramdisk), "{name}");
+                    later += 1;
+                }
+                _ => {}
+            }
+        }
+        eprintln!("the ramdisk by default on {old} 32-bit and {new} 64-bit boards, not on {later} later ones");
+        assert!(old > 0 && new > 0 && later > 0);
     }
 
     /// The installer's device (j71b's chip and board, ECID 11223344556677)
