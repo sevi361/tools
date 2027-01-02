@@ -464,7 +464,7 @@ fn walked_with(release: &dyn Fn(&mut orchard_flow::ReleaseInfo), ends: EndsAt, d
                     ("RecoveryFailed".into(), vec![Event::RecoveryFailed("locked".into())]),
                     ("LockRefused".into(), vec![Event::LockRefused(Some("held by orchard load\nWait".into()))]),
                     ("Usbmuxd".into(), vec![Event::Usbmuxd(Some(orchard_flow::Usbmuxd { installed: true, command: None }))]),
-                    ("Others".into(), vec![Event::Others(vec![orchard_flow::Other { name: "iPhone X".into(), mode: "ios".into(), held_by: None }])]),
+                    ("Others".into(), vec![Event::Others(vec![orchard_flow::Other { name: "iPhone X".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }])]),
                 ];
                 for mode in [Normal, Recovery, Dfu, PwnedDfu, Install, Installed, Pongo, M1n1] {
                     events.push((format!("Attached({mode:?})"), vec![Event::Attached { device: dev(), mode }]));

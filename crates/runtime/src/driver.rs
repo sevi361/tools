@@ -1385,7 +1385,19 @@ impl<O: Observer> Driver<O> {
                         // it was started for again.
                         if flow.chosen != chosen {
                             chosen = flow.chosen.clone();
-                            let port = chosen.as_ref().and_then(|id| watcher.location(id)).map(str::to_owned);
+                            let by_port = chosen.as_ref().and_then(orchard_flow::picked_port).map(str::to_owned);
+                            let port = by_port.clone().or_else(|| chosen.as_ref().and_then(|id| watcher.location(id)).map(str::to_owned));
+                            // Picked by its port: no other device's news
+                            // counts any more, and what this one said
+                            // already is told (again) at once.
+                            if let Some(port) = &by_port {
+                                pending.retain(|id, _| watcher.location(id) == Some(port.as_str()));
+                                if let Some(seen) = watcher.at(port) {
+                                    let event = Event::Attached { device: seen.device.clone(), mode: seen.mode };
+                                    let long_ago = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
+                                    pending.insert(seen.device.id.clone(), (event, long_ago));
+                                }
+                            }
                             match narrowed(&only_given, chosen.as_ref(), port.as_deref()) {
                                 Some(only) => {
                                     named_at = if chosen.is_some() { port } else { None };
@@ -1455,7 +1467,7 @@ impl<O: Observer> Driver<O> {
                         // it. The flow decides what is done about it.
                         if flow.options.reconnects {
                             let elsewhere: Vec<String> = self.held.elsewhere().map(str::to_owned).collect();
-                            let quiet = devices.iter().filter(|d| d.mode == orchard_usb::Mode::Normal && !d.approval_pending && !elsewhere.contains(&d.location)).find(|d| {
+                            let quiet = devices.iter().filter(|d| d.mode == orchard_usb::Mode::Normal && !d.approval_pending && !elsewhere.contains(&d.location) && self.only.as_ref().is_none_or(|only| only.at_requested_port(d))).find(|d| {
                                 d.identity.udid.as_ref().is_some_and(|u| plugged.contains(u) && !watcher.knows(u) && failed.contains(u) && !self.in_ramdisk(u))
                             });
                             let now = self.given_up.seen(&crate::silent::Host, quiet, Instant::now());
@@ -1713,6 +1725,14 @@ impl<O: Observer> Driver<O> {
                             ready.push(pending.remove(&id).unwrap().0);
                         }
                         for event in ready {
+                            // Picked by its port in this very look: only the
+                            // device there is heard.
+                            let elsewhere = |id: &orchard_flow::DeviceId, port: &str| watcher.location(id) != Some(port);
+                            if let (Event::Attached { device, .. }, Some(port)) = (&event, flow.chosen.as_ref().and_then(orchard_flow::picked_port)) {
+                                if elsewhere(&device.id, port) {
+                                    continue;
+                                }
+                            }
                             self.observer.usb(&event);
                             // The companion and the install system are the installer's; the
                             // launcher leaves them alone (an installer may be running too).
@@ -1894,14 +1914,14 @@ fn listed_devices(
             let name = name
                 .or_else(|| crate::identify(catalog, d).map(|s| s.device.name).filter(|n| !n.starts_with("Unknown")))
                 .or_else(|| watcher.told_product(d).and_then(|p| catalog.board_for_product(&p).ok()).map(|b| b.display_name))
-                .or_else(|| d.product.clone().filter(|p| !p.starts_with("Apple Mobile Device")))
+                .or_else(|| d.product.clone().filter(|p| !p.starts_with("Apple Mobile Device") && d.mode != orchard_usb::Mode::M1n1))
                 .unwrap_or_else(|| "Apple device".into());
             let mode = match d.mode {
                 orchard_usb::Mode::Normal if name.starts_with("iPad") => "ipados",
                 orchard_usb::Mode::Normal => "ios",
                 mode => mode.as_str(),
             };
-            orchard_flow::Other { name, mode: mode.into(), held_by: None }
+            orchard_flow::Other { name, mode: mode.into(), held_by: None, at: d.location.clone(), id: watcher.at(&d.location).map(|seen| seen.device.id.clone()) }
         })
         .collect()
 }

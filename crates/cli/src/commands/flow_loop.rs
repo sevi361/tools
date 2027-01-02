@@ -221,6 +221,7 @@ impl<'a> Open<'a> {
                 }
                 changed
             }
+            (Kind::List(list), Ask::List { rows, asks, .. }) => list.now(rows, asks),
             (Kind::Form { form, .. }, Ask::Account { needs, .. }) => form.needs(needs.clone()),
             // Not taken: typed anew, with why.
             (Kind::Line { sent: true, tried, .. }, Ask::Line { busy: true, .. }) => {
@@ -814,8 +815,9 @@ impl<'a> Loop<'a> {
             // Nobody is there to ask: what the flags leave open ends the run.
             if self.program.answers.script && step.ask != Ask::Nothing {
                 // Several devices are no question for a script: it names one.
-                if let State::Several { devices } = &self.flow.state {
-                    let error = Error::new(Code::Ambiguous, format!("{} iPhones or iPads are connected", devices.len())).hint(orchard_device::select::NAME_ONE);
+                let devices = self.flow.picks().len();
+                if step.id == flow_view::StepId::Device && devices > 0 {
+                    let error = Error::new(Code::Ambiguous, format!("{devices} iPhones or iPads are connected")).hint(orchard_device::select::NAME_ONE);
                     return self.end(End::Failed(error));
                 }
                 let what = match &step.ask {
@@ -1465,14 +1467,14 @@ mod tests {
     }
 
     /// `--demo=devices`: two devices on USB, the second known three
-    /// seconds after the first. Nothing is said or asked of the first
-    /// meanwhile; then the one question, with both, and no warning.
+    /// seconds after the first. The one question is there at once with
+    /// both, no warning, and the one that is still silent can be picked.
     #[test]
     fn two_devices_are_asked_about_once_and_the_first_is_not_taken_meanwhile() {
         let script = [("ORCHARD_DEMO_SECOND", "1")];
         // Picked: the run is the iPad's, and the phone is never mentioned
         // on the way to the install by the patched iBSS.
-        let steps: Vec<(&str, &str)> = [("Reading the connected devices", ""), ("◆  Device", DOWN), ("● iPad", "\r")].into_iter().chain(TO_DFU).chain([("◆  How to enter DFU mode", DOWN), ("● Buttons only", "\r"), ("1  Press Enter to start", "\r"), ("effect:BootInstallEnv", "")]).collect();
+        let steps: Vec<(&str, &str)> = [("◆  Device", ""), ("● iPad", "\r")].into_iter().chain(TO_DFU).chain([("◆  How to enter DFU mode", DOWN), ("● Buttons only", "\r"), ("1  Press Enter to start", "\r"), ("effect:BootInstallEnv", "")]).collect();
         let played = plays_as(terminal(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
         let shown = played.shown.join("\n");
@@ -1723,7 +1725,7 @@ mod tests {
 
 #[cfg(test)]
 mod launch_tests {
-    use super::tests::{plays_as, program_of, DOWN, UP};
+    use super::tests::{plays_as, program_of, DOWN};
     use super::*;
     use orchard_flow::App;
 
@@ -1787,7 +1789,7 @@ mod room_tests {
     #[test]
     fn a_slow_driver_asks_nothing_twice() {
         let script = [("ORCHARD_DEMO_SECOND", "1"), ("ORCHARD_DEMO_SLOW", "2.4")];
-        let steps = [("◆  Device", DOWN), ("● iPad", "\r"), ("◆  System", DOWN), ("● Minimal Alpine", UP), ("● Omarchy A", "\r"), ("◆  Version", "\r"), ("◆  Where to install", "")];
+        let steps = [("◆  Device", ""), ("● iPad", "\r"), ("◆  System", DOWN), ("● Minimal Alpine", UP), ("● Omarchy A", "\r"), ("◆  Version", "\r"), ("◆  Where to install", "")];
         let played = plays_as(program_of(App::Installer), &script, &steps);
         let shown = played.shown.join("\n");
         eprintln!("{shown}");
@@ -1815,7 +1817,7 @@ mod room_tests {
     /// to the same question as on every device. kloader is not run.
     #[test]
     fn a_phone_with_both_ways_is_picked_and_then_asked_how_it_starts() {
-        let steps = [("◆  Device", DOWN), ("● iPhone 5", "\r"), ("◆  How to start it", ""), ("● DFU mode", "\r"), ("◆  How to enter DFU mode", "\r"), ("effect:EnterRecovery", "")];
+        let steps = [("◆  Device", ""), ("● iPhone 5", "\r"), ("◆  How to start it", ""), ("● DFU mode", "\r"), ("◆  How to enter DFU mode", "\r"), ("effect:EnterRecovery", "")];
         let played = plays_as(guided(true), &BOTH_WAYS, &steps);
         let shown = played.shown.join("\n");
         eprintln!("{shown}");
@@ -1827,7 +1829,7 @@ mod room_tests {
     /// kDFU chosen: kloader runs, once asked.
     #[test]
     fn kdfu_chosen_goes_in_from_ios() {
-        let steps = [("◆  Device", DOWN), ("● iPhone 5", "\r"), ("● DFU mode", DOWN), ("● kDFU", "\r"), ("effect:EnterKdfu", "")];
+        let steps = [("◆  Device", ""), ("● iPhone 5", "\r"), ("● DFU mode", DOWN), ("● kDFU", "\r"), ("effect:EnterKdfu", "")];
         let played = plays_as(guided(true), &BOTH_WAYS, &steps);
         let shown = played.shown.join("\n");
         assert_eq!(shown.matches("How to start it").count(), 1, "{shown}");
@@ -1837,7 +1839,7 @@ mod room_tests {
     /// `--no-kloader` has answered it: straight to the way into DFU mode.
     #[test]
     fn no_kloader_answers_how_it_starts() {
-        let steps = [("◆  Device", DOWN), ("● iPhone 5", "\r"), ("◆  How to enter DFU mode", "")];
+        let steps = [("◆  Device", ""), ("● iPhone 5", "\r"), ("◆  How to enter DFU mode", "")];
         let shown = plays_as(guided(false), &BOTH_WAYS, &steps).shown.join("\n");
         assert!(!shown.contains("How to start it"), "{shown}");
     }

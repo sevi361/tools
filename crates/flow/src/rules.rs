@@ -156,7 +156,7 @@ pub struct Options {
     pub reconnects: bool,
     /// The program has a picker for several devices ("Device", the command
     /// line): the flow settles on none while another device on USB has
-    /// yet to say which one it is ([`crate::Flow::reading_devices`]), asks
+    /// yet to say which one it is ([`crate::Flow::picks`]), asks
     /// once with every device in it, and a device plugged in after one was
     /// settled on never takes the run from it. Off, several devices are
     /// the screen that asks to unplug all but one (the window). The

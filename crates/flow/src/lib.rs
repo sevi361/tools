@@ -1268,6 +1268,9 @@ pub enum Event {
     /// The device at this place of "more than one device" is the one to
     /// work on: the others may stay plugged in ([`Flow::chosen`]).
     ChooseDevice(DeviceId),
+    /// The same for one that hasn't said which device it is: the one at
+    /// this port. The run is for that port until it says so.
+    ChooseAt(String),
     /// What the Linux of ours running on this device calls itself on USB,
     /// for any device on USB (the picker names it); None once it no longer
     /// says. [`Event::Runs`] is the same for the flow's own device.
@@ -1910,9 +1913,8 @@ pub struct Flow {
     /// The picked device as it was when it was picked, for the screen
     /// that waits for it ([`Flow::awaits_chosen`]).
     pub chosen_device: Option<Box<Device>>,
-    /// The wait for devices on USB that have yet to say which ones they
-    /// are is over ([`DEVICES_READ`]): the picker lists what is known.
-    pub devices_waited: bool,
+    /// How USB listed one that was picked by its port ([`Event::ChooseAt`]).
+    pub chosen_mode: String,
     /// What each running Linux of ours on USB calls itself
     /// ([`Event::RunsOn`]), for the picker.
     pub running: Vec<(DeviceId, String)>,
@@ -2331,6 +2333,32 @@ pub struct Other {
     /// Other work holds it (its lock): the program, such as `orchard
     /// load`, or nothing where that is not known. None: nobody does.
     pub held_by: Option<String>,
+    /// Its USB port; empty where that is not told.
+    pub at: String,
+    /// Which device it is, where it said so.
+    pub id: Option<DeviceId>,
+}
+
+/// A row of the one question which device is meant ([`Flow::picks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick<'a> {
+    Known(&'a Seen),
+    /// It has not said which device it is (yet): picked by its port
+    /// ([`Event::ChooseAt`]).
+    Silent(&'a Other),
+}
+
+/// What the id of a device picked by its port starts with; the port follows.
+const PORT_ID: &str = "port-";
+
+/// A device of which nothing but its place on USB is known.
+fn unnamed_device(id: DeviceId, name: String) -> Device {
+    Device { id, board: String::new(), name, model: Model::IpadHome, sequence: Sequence::HomePower, support: Support::Supported, os: OsVersion::Unknown, routes: Routes::default(), arm: false, a11: false, passcode: None, whole_device: false }
+}
+
+/// The port of a device that was picked by it ([`Event::ChooseAt`]).
+pub fn picked_port(id: &DeviceId) -> Option<&str> {
+    id.0.strip_prefix(PORT_ID)
 }
 
 /// What the screen says when nothing is connected but devices that other
@@ -2402,9 +2430,7 @@ impl Flow {
     /// ([`Flow::in_use`]); for one that doesn't, every Apple device on USB
     /// is in the way while the run is for none of them in particular.
     pub fn in_the_way(&self) -> &[Other] {
-        // (Nothing to pick from: none of them says which one it is.)
-        let nameless = self.chosen.is_none() && matches!(self.state, State::Connect);
-        if !self.others.is_empty() && (!self.options.picks_device || nameless || self.in_use().is_some()) {
+        if !self.others.is_empty() && (!self.options.picks_device || self.in_use().is_some()) {
             &self.others
         } else if self.takes_any_device() {
             &self.beside
@@ -2930,7 +2956,7 @@ impl Flow {
     }
 
     pub fn new() -> Flow {
-        Flow { told: 0, used_by: None, usbmuxd: None, usbmuxd_fix: None, lock_refused: None, ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, split_bytes: None, snapshot_marked: false, split_after_snapshot: None, split_unchanged: false, split_smallest: false, split_cancelling: false, confirming_a11: false, a11_confirmed: None, a11_waiting: false, storage: None, reading_storage: false, agreed: None, agreed_holds: false, approval: None, split_approval: None, erase_for: None, storage_changed: false, ramdisk_through_pongo: None, silent: None, touch_id_boards: None, storage_for: None, removing_snapshot: false, confirming_snapshot: false, confirming_restart: false, renaming_snapshot: false, snapshot_approved: false, snapshot_problem: None, install_problem: None, install_untouched: false, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, disk_install: false, storage_unreadable: None, dfu_spent: None, last_by_hand: false, storage_taken: None, open_held: None, restarting: None, system_ready: false, ssh_name: None, confirming_split: false, confirming_whole: false, whole_approved: false, whole_ipad: false, entry_started: false, picker: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), start_tool: String::new(), start_note: None, reconnect_tried: Vec::new(), held_back: false, held_long: false, held_over: false, linux_stayed: false, linux_restart_sent: false, quiet_failed: Vec::new(), away_long: false, others: Vec::new(), chosen: None, chosen_device: None, devices_waited: false, running: Vec::new(), beside: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None, runs: None, linux_password: None, linux_refusal: None, power_cord: false, hand: None, one_app: false, app: None, systems: Vec::new(), systems_problem: None, only_system: None, asks_system: false, system_chosen: false, channel: None, system: None, orchard_pinned: false, split_checks: false, split_check: None, continue_waiting: false, resume: None, continuing: None, space: Space::default(), release: None, left_for_dfu: None, after_system: None, after_system_for: None, disk_started: None, download_boards: Vec::new(), backup: None, answered: None }
+        Flow { told: 0, used_by: None, usbmuxd: None, usbmuxd_fix: None, lock_refused: None, ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, split_bytes: None, snapshot_marked: false, split_after_snapshot: None, split_unchanged: false, split_smallest: false, split_cancelling: false, confirming_a11: false, a11_confirmed: None, a11_waiting: false, storage: None, reading_storage: false, agreed: None, agreed_holds: false, approval: None, split_approval: None, erase_for: None, storage_changed: false, ramdisk_through_pongo: None, silent: None, touch_id_boards: None, storage_for: None, removing_snapshot: false, confirming_snapshot: false, confirming_restart: false, renaming_snapshot: false, snapshot_approved: false, snapshot_problem: None, install_problem: None, install_untouched: false, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, disk_install: false, storage_unreadable: None, dfu_spent: None, last_by_hand: false, storage_taken: None, open_held: None, restarting: None, system_ready: false, ssh_name: None, confirming_split: false, confirming_whole: false, whole_approved: false, whole_ipad: false, entry_started: false, picker: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), start_tool: String::new(), start_note: None, reconnect_tried: Vec::new(), held_back: false, held_long: false, held_over: false, linux_stayed: false, linux_restart_sent: false, quiet_failed: Vec::new(), away_long: false, others: Vec::new(), chosen: None, chosen_device: None, chosen_mode: String::new(), running: Vec::new(), beside: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None, runs: None, linux_password: None, linux_refusal: None, power_cord: false, hand: None, one_app: false, app: None, systems: Vec::new(), systems_problem: None, only_system: None, asks_system: false, system_chosen: false, channel: None, system: None, orchard_pinned: false, split_checks: false, split_check: None, continue_waiting: false, resume: None, continuing: None, space: Space::default(), release: None, left_for_dfu: None, after_system: None, after_system_for: None, disk_started: None, download_boards: Vec::new(), backup: None, answered: None }
     }
 
     /// The asset the current step waits for, for "Getting your iPad ready…".
@@ -3041,11 +3067,6 @@ pub const HELD_ALLOW: std::time::Duration = std::time::Duration::from_secs(120);
 /// stay on USB before the round is the buttons' (`Flow::linux_stayed`).
 pub const LINUX_RESTART: std::time::Duration = std::time::Duration::from_secs(90);
 
-/// How long the flow waits for the devices on USB to say which ones they
-/// are before it asks with what it knows ([`Flow::reading_devices`]): a
-/// device in iOS answered after 3.3 s (2026-12-30).
-pub const DEVICES_READ: std::time::Duration = std::time::Duration::from_secs(6);
-
 /// What a start that got stuck needs from the person ([`Flow::stuck`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stuck {
@@ -3091,9 +3112,6 @@ impl Flow {
     pub fn timer(&self) -> Option<(&'static str, std::time::Duration)> {
         if self.linux_restarting() {
             return Some(("linux-restart", LINUX_RESTART));
-        }
-        if self.reading_devices() {
-            return Some(("devices", DEVICES_READ));
         }
         let hand = self.hand.as_ref().zip(self.state.device()).and_then(|(hand, device)| hand.timer(device.sequence));
         hand.or_else(|| timer(&self.state))
@@ -3162,19 +3180,35 @@ impl Flow {
             return Vec::new();
         }
         let more = self.free_others().saturating_sub(known.len());
-        let unknown: Vec<&Other> = self.others.iter().filter(|other| other.held_by.is_none() && !known.iter().any(|device| device.name == other.name)).collect();
+        let unknown: Vec<&Other> = self.others.iter().filter(|other| other.held_by.is_none() && !known.iter().any(|device| device.name == other.name || other.id.as_ref() == Some(&device.id))).collect();
         // (A known one can still be listed under the name USB gives it:
         // the last ones are those that came later.)
         let skip = unknown.len().saturating_sub(more);
         unknown.into_iter().skip(skip).collect()
     }
 
-    /// The flow settles on no device yet: another one on USB has yet to
-    /// say which one it is. No longer than [`DEVICES_READ`]
-    /// ([`Flow::devices_waited`]): one that stays silent (locked, not
-    /// trusted) is listed as it is, and can't be picked.
-    pub fn reading_devices(&self) -> bool {
-        !self.devices_waited && !self.unidentified().is_empty()
+    /// The devices to pick from, at once and in the order USB lists them:
+    /// one that has said which device it is as that, any other as what USB
+    /// shows of it. Nothing waits for one that says nothing.
+    pub fn picks(&self) -> Vec<Pick<'_>> {
+        let devices: &[Seen] = match &self.state {
+            State::Several { devices } => devices,
+            State::Connect => &[],
+            _ => return Vec::new(),
+        };
+        let silent = self.unidentified();
+        let of = |other: &Other, seen: &Seen| other.id.as_ref().map_or(other.name == seen.device.name, |id| *id == seen.device.id);
+        let listed = |seen: &&Seen| self.others.iter().any(|other| of(other, seen));
+        let mut picks: Vec<Pick> = devices.iter().filter(|seen| !listed(seen)).map(Pick::Known).collect();
+        for other in &self.others {
+            let known = devices.iter().find(|seen| of(other, seen) && !picks.contains(&Pick::Known(seen)));
+            match known {
+                Some(seen) => picks.push(Pick::Known(seen)),
+                None if silent.iter().any(|one| std::ptr::eq(*one, other)) => picks.push(Pick::Silent(other)),
+                None => {}
+            }
+        }
+        picks
     }
 
     /// What the running Linux of ours on `device` calls itself, if it said.
@@ -3197,6 +3231,11 @@ impl Flow {
     /// beside the pick is one of that kind too.
     fn pick_is(&self, device: &Device) -> bool {
         let Some(picked) = self.awaits_chosen() else { return false };
+        // Picked by its port: the runtime tells of that port's alone, and
+        // one that is known to be at another is never it.
+        if let Some(port) = picked_port(&picked.id) {
+            return !self.beside.iter().chain(&self.others).any(|other| other.id.as_ref() == Some(&device.id) && other.at != port);
+        }
         let nameless = picked.id.0.contains('-') || picked.id.0.is_empty();
         let alike = |other: &Other| other.name == picked.name || other.name == device.name;
         nameless && !picked.board.is_empty() && picked.board == device.board && !self.beside.iter().chain(&self.others).any(alike)
@@ -3642,10 +3681,6 @@ pub fn step(app: App, flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
             flow.disk_started = Some(id.clone());
         }
     }
-    // The wait for silent devices belongs to the devices it was for.
-    if !matches!(flow.state, State::Connect | State::Several { .. }) || flow.free_others() < 2 {
-        flow.devices_waited = false;
-    }
     hold_open(&mut flow, install_system, &mut effects);
     (flow, effects)
 }
@@ -4037,7 +4072,7 @@ fn failed_starts(app: App, mut flow: Flow, event: Event) -> Result<(Flow, Vec<Ef
 ///
 /// - While more devices are on USB than the flow was told of, the first
 ///   one told is not settled on: it waits among the several, with nothing
-///   fetched, read or asked for it ([`Flow::reading_devices`]).
+///   fetched, read or asked for it; they are all listed ([`Flow::picks`]).
 /// - One that was settled on as the only one stays the run's when another
 ///   is plugged in: it is the pick from then on, and the others are beside
 ///   it, in the way only of a tool that takes any device.
@@ -4117,9 +4152,17 @@ fn device_picks(app: App, mut flow: Flow, event: Event) -> Result<(Flow, Vec<Eff
             flow.runs = flow.runs_on(id).map(str::to_owned);
             Err((flow, event))
         }
-        // The wait for the others is over: asked with what is known.
-        Event::Timeout if flow.reading_devices() => {
-            flow.devices_waited = true;
+        // One that hasn't said which device it is: waited for at its port,
+        // where it is found as soon as it says so.
+        Event::ChooseAt(port) => {
+            let picked = flow.unidentified().into_iter().find(|other| other.at == port && !port.is_empty()).cloned();
+            let Some(other) = picked else { return Ok((flow, Vec::new())) };
+            let id = DeviceId(format!("{PORT_ID}{port}"));
+            flow.chosen = Some(id.clone());
+            flow.chosen_device = Some(Box::new(unnamed_device(id, other.name.clone())));
+            flow.chosen_mode = other.mode;
+            flow.beside = std::mem::take(&mut flow.others);
+            flow.state = State::Connect;
             Ok((flow, Vec::new()))
         }
         other => Err((flow, other)),

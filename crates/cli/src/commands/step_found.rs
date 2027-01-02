@@ -629,12 +629,12 @@ mod tests {
         // unplugged first, and it goes on by itself once they are.
         let palera1n = Local { away: Some(Helper::Palera1n), ..Local::default() };
         let mut crowded = flow.clone();
-        crowded.beside = vec![orchard_flow::Other { name: "iPhone X (Global)".into(), mode: "ios".into(), held_by: None }];
+        crowded.beside = vec![orchard_flow::Other { name: "iPhone X (Global)".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }];
         let unplug = view(&crowded, &room, &palera1n);
         let Ask::Steps { title, note, enter: false, .. } = &unplug.ask else { panic!("{unplug:?}") };
         assert_eq!((title.as_str(), note.as_deref()), ("Unplug your iPhone X", Some("Only the iPad can be connected for this.")));
         assert!(unplug.end.is_none());
-        crowded.beside.push(orchard_flow::Other { name: "iPad".into(), mode: "dfu".into(), held_by: None });
+        crowded.beside.push(orchard_flow::Other { name: "iPad".into(), mode: "dfu".into(), held_by: None, at: String::new(), id: None });
         assert!(matches!(&view(&crowded, &room, &palera1n).ask, Ask::Steps { title, .. } if title == "Unplug the other devices"));
         // Esc leaves it with nothing done.
         let cx = Cx { flow: &crowded, program: &room, local: &palera1n };

@@ -443,6 +443,11 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// The device that is at this USB port now, where it said which one it is.
+    pub fn at(&self, port: &str) -> Option<&Seen> {
+        self.present.values().find(|seen| self.location(&seen.device.id) == Some(port))
+    }
+
     /// The install system's USB device for `id`, while it is present.
     pub fn install_system(&self, id: &DeviceId) -> Option<&orchard_usb::Device> {
         self.install.get(id)
@@ -586,7 +591,7 @@ impl Watcher {
             let filled;
             let usb = match usb.mode == orchard_usb::Mode::M1n1 && !self.locations.values().any(|at| *at == usb.location) {
                 true => {
-                    filled = orchard_device::m1n1_board::with_board(usb);
+                    filled = orchard_device::m1n1_board::with_board_soon(usb);
                     &filled
                 }
                 false => usb,

@@ -689,7 +689,7 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
         // Two devices: USB lists both from the start, the phone says which
         // one it is at once, the iPad three seconds later.
         PHONE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
-        let other = |name: &str, mode: &str| orchard_flow::Other { name: name.into(), mode: mode.into(), held_by: None };
+        let other = |name: &str, mode: &str| orchard_flow::Other { name: name.into(), mode: mode.into(), held_by: None, at: mode.into(), id: (mode == "linux").then(|| phone().id) };
         due.push((at(wait - 0.1), Event::Others(vec![other("iPad", "ipados"), other("iPhone 4s", "linux")])));
         due.push((at(wait), Event::Attached { device: phone(), mode: UsbMode::Installed }));
         due.push((at(wait), Event::RunsOn { device: phone().id, name: Some("Omarchy A".into()) }));

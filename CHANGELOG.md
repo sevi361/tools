@@ -13,6 +13,11 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- With several devices connected, every command lists them at once and any can
+  be picked. It no longer waits up to 6 seconds for one that doesn't answer,
+  and no longer asks to unplug devices because none has said which one it is.
+  Names that come in later appear in the open list.
+- A 32-bit iPhone, iPad or iPod waiting in m1n1 is listed by its name.
 - The installer's storage question is "Where to install", with the rows Split
   storage, Erase iPadOS, Use existing partitions and Install from host disk.
   "Use existing partitions" was "Skip this step", and asks once more in the

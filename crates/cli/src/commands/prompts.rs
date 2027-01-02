@@ -382,6 +382,20 @@ impl List {
         self
     }
 
+    /// Takes over the rows as they are now; whether that changed. The lit
+    /// one stays lit, wherever it went.
+    pub fn now(&mut self, rows: &[(String, String, Option<String>)], asks: &[usize]) -> bool {
+        if self.rows == rows || rows.iter().all(|row| row.2.is_some()) {
+            return false;
+        }
+        let lit = self.rows[self.on].clone();
+        let there = rows.get(self.on) == Some(&lit);
+        let on = if there { self.on } else { rows.iter().position(|row| *row == lit).unwrap_or(self.on.min(rows.len() - 1)) };
+        (self.rows, self.asks) = (rows.to_vec(), asks.to_vec());
+        self.on = if self.can(on) { on } else { self.rows.iter().position(|row| row.2.is_none()).unwrap_or(on) };
+        true
+    }
+
     /// With row `on` lit to begin with, where it can be taken.
     pub fn at(mut self, on: usize) -> List {
         if on < self.rows.len() && self.can(on) {

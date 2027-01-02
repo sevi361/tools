@@ -1777,7 +1777,7 @@ fn palera1n_2_pins_cover_every_supported_host() {
 }
 
 fn iphone() -> Other {
-    Other { name: "iPhone".into(), mode: "ios".into(), held_by: None }
+    Other { name: "iPhone".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }
 }
 
 #[test]
@@ -1787,7 +1787,7 @@ fn another_device_holds_the_start_until_it_is_gone() {
     // palera1n takes the first device it finds; iBSS, the default, would not wait.
     flow.options.start = Some(Start::Palera1n);
     flow.state = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None, again: false, awaits_start: false, by_hand: false, started: false };
-    let (flow, _) = step(app, flow, Event::Others(vec![Other { name: "iPad (6th generation)".into(), mode: "dfu".into(), held_by: None }, iphone()]));
+    let (flow, _) = step(app, flow, Event::Others(vec![Other { name: "iPad (6th generation)".into(), mode: "dfu".into(), held_by: None, at: String::new(), id: None }, iphone()]));
     assert!(flow.refusing());
     assert_eq!(view_flow(app, &flow).1, ScreenKind::Several);
     // The iPad arrives in DFU: the install system's start waits.
@@ -1937,7 +1937,7 @@ fn a_device_whose_work_is_over_is_free_for_other_work() {
 
 #[test]
 fn a_device_other_work_holds_is_waited_for_not_unplugged() {
-    let held = |by: &str| Other { name: "iPad".into(), mode: "dfu".into(), held_by: Some(by.into()) };
+    let held = |by: &str| Other { name: "iPad".into(), mode: "dfu".into(), held_by: Some(by.into()), at: String::new(), id: None };
     let with = |others: Vec<Other>| step(App::Launcher, Flow::new(), Event::Others(others)).0;
     let flow = with(vec![held("orchard load")]);
     assert!(flow.refusing());
@@ -4220,7 +4220,7 @@ fn the_stick_found_in_download_mode_on_connect_installs_at_once() {
 fn another_apple_device_on_usb_never_holds_the_sticks_start() {
     // The boot ROM leaves download mode soon; the stick's start goes to
     // its own session, as iBSS goes to its device.
-    let (flow, _) = steps_from(with_tank(), vec![Event::DownloadSteps("tank".into()), Event::Others(vec![Other { name: "iPad (6th generation)".into(), mode: "ios".into(), held_by: None }])]);
+    let (flow, _) = steps_from(with_tank(), vec![Event::DownloadSteps("tank".into()), Event::Others(vec![Other { name: "iPad (6th generation)".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }])]);
     let (flow, e) = step(App::Installer, flow, seen(tank_seen(), UsbMode::PwnedDfu));
     assert!(e.contains(&Effect::BootInstallEnv(tank_seen().id)) && flow.held.is_empty(), "{e:?}");
 }
@@ -4584,7 +4584,7 @@ fn only_what_has_no_choice_goes_unasked() {
     }
     // Not while other devices are on USB, nor while another orchard has the device.
     let done = Flow { state: State::SplitDone { device: ipad(), omarchy_gb: 32 }, options: terminal(), ..Flow::new() };
-    let others = vec![Other { name: "iPhone".into(), mode: "ios".into(), held_by: None }];
+    let others = vec![Other { name: "iPhone".into(), mode: "ios".into(), held_by: None, at: String::new(), id: None }];
     assert_eq!(Flow { others, ..done.clone() }.unasked(App::Installer), None);
     assert_eq!(Flow { lock_refused: Some("in use".into()), ..done.clone() }.unasked(App::Installer), None);
     // The one app asks Install or Start first.
@@ -5030,13 +5030,13 @@ fn nothing_changes_for_the_one_app() {
 // ---- One device of several, and the devices beside it ----
 
 fn beside_ipad() -> Vec<Other> {
-    vec![Other { name: "iPad (6th generation)".into(), mode: "dfu".into(), held_by: None }, iphone()]
+    vec![Other { name: "iPad (6th generation)".into(), mode: "dfu".into(), held_by: None, at: String::new(), id: None }, iphone()]
 }
 
 #[test]
 fn one_of_several_is_picked_and_the_others_stay_plugged_in() {
     let app = App::Installer;
-    let listed = vec![Other { name: "iPad (6th generation)".into(), mode: "ipados".into(), held_by: None }, Other { name: "iPad (7th generation)".into(), mode: "dfu".into(), held_by: None }];
+    let listed = vec![Other { name: "iPad (6th generation)".into(), mode: "ipados".into(), held_by: None, at: String::new(), id: None }, Other { name: "iPad (7th generation)".into(), mode: "dfu".into(), held_by: None, at: String::new(), id: None }];
     let (flow, _) = steps(app, vec![Event::Started, seen(on(ipad6(), "16.5"), UsbMode::Normal), dfu(ipad7()), Event::Others(listed.clone())]);
     assert!(matches!(&flow.state, State::Several { devices } if devices.len() == 2), "{:?}", flow.state);
     assert!(flow.refusing());

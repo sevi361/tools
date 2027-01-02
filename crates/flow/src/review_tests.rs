@@ -1133,7 +1133,7 @@ fn a_pick_without_an_ecid_is_known_again_under_its_ecid() {
     // Two of that kind could be meant (one beside the pick is told of as
     // the same device): nothing tells them apart, and the person chooses again.
     let mut two = flow.clone();
-    two.beside = vec![Other { name: unit.name.clone(), mode: "ios".into(), held_by: None }];
+    two.beside = vec![Other { name: unit.name.clone(), mode: "ios".into(), held_by: None, at: String::new(), id: None }];
     let (two, _) = step(app, two, seen(unit.clone(), UsbMode::Dfu));
     assert!(matches!(two.state, State::Connect) && two.awaits_chosen().is_some(), "{:?}", two.state);
     let (two, _) = run(app, two, vec![Event::ChooseAgain, seen(unit.clone(), UsbMode::Dfu)]);
