@@ -29,7 +29,8 @@ pub fn step(cx: &Cx) -> Step {
         }
         State::WaitPwned { device, failed, restarting, .. } => {
             let now = match (device.routes.kdfu && flow.options.kloader, *restarting) {
-                (true, _) => "Put your iPad in kDFU mode",
+                (true, true) => "Your iPad restarts first",
+                (true, false) => "Put your iPad in kDFU mode",
                 (_, true) => "Your iPad restarts first, then use your board",
                 (_, false) => "Put your iPad in pwned DFU mode with your board",
             };
@@ -407,9 +408,8 @@ mod tests {
     fn a_failed_start_of_the_ramdisk_is_named_as_it_ran_and_said_once() {
         use orchard_flow::{Access, Helper, Version};
         let mut device = device();
-        device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
+        device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
         let mut flow = round(None, false, false);
-        flow.options.recommend_named = true;
         flow.ramdisk_through_pongo = Some(Vec::new());
         // As it ran.
         flow.state = State::WaitingForIpados { device: device.clone(), slow: false };

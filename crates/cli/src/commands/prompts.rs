@@ -411,7 +411,7 @@ impl Widget for List {
             let hint = term::cut_end(off.as_ref().unwrap_or(hint), left);
             let name = format!("{name}{}", " ".repeat(names - term::text_width(name)));
             let (mark, name) = match (off, i == self.on) {
-                (Some(_), _) => (ink(TRACK, "·"), ink(MUTED, &name)),
+                (Some(_), _) => (ink(TRACK, "○"), ink(MUTED, &name)),
                 (None, on) => (Look.radio_symbol(&ThemeState::Active, on), ink(if on { TITLE } else { SUB }, &name)),
             };
             format!("  {mark} {name}   {}", ink(MUTED, &hint))
@@ -1230,7 +1230,7 @@ fn shown(text: &str) {
 }
 
 /// The Storage question's row for a disk file, and its answer.
-pub const DISK_FILE: &str = "A disk file on this computer";
+pub const DISK_FILE: &str = "Install from host disk";
 
 /// How the question where a system goes was answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1837,7 +1837,7 @@ pub(crate) mod tests {
         let row = |name: &str, hint: &str, off: Option<&str>| (name.to_owned(), hint.to_owned(), off.map(str::to_owned));
         let rows = [row("Omarchy A", "the tablet desktop", None), row("Debian", "", Some("needs 16 GB")), row("Alpine", "minimal", None)];
         let mut list = List::new("System", &rows).unwrap();
-        assert_eq!(list.rows(60).iter().map(|row| console::strip_ansi_codes(row).trim_end().to_owned()).collect::<Vec<_>>(), ["◆  System", "│  ● Omarchy A   the tablet desktop", "│  · Debian      needs 16 GB", "│  ○ Alpine      minimal", "└"]);
+        assert_eq!(list.rows(60).iter().map(|row| console::strip_ansi_codes(row).trim_end().to_owned()).collect::<Vec<_>>(), ["◆  System", "│  ● Omarchy A   the tablet desktop", "│  ○ Debian      needs 16 GB", "│  ○ Alpine      minimal", "└"]);
         // What can't be taken is passed over, and the ends don't wrap.
         assert_eq!(types(&ui, &input, &mut list, &[DOWN, DOWN, "\r"]), Some(Some(2)));
         assert_eq!(written.shows(), ["◇  System", "│  Alpine", "│", ""]);
@@ -1845,7 +1845,7 @@ pub(crate) mod tests {
         assert_eq!(types(&ui, &input, &mut List::new("System", &rows).unwrap(), &[UP, "\x1b"]), Some(None));
         assert_eq!(written.shows()[3..], ["■  System", "│", ""]);
         assert_eq!(types(&ui, &input, &mut List::new("Version", &rows).unwrap().asking(&[0]), &["\r"]), Some(Some(0)));
-        assert_eq!(written.shows()[5..], ["◆  Version", "│  ● Omarchy A   the tablet desktop", "│  · Debian      needs 16 GB", "│  ○ Alpine      minimal", "└", ""]);
+        assert_eq!(written.shows()[5..], ["◆  Version", "│  ● Omarchy A   the tablet desktop", "│  ○ Debian      needs 16 GB", "│  ○ Alpine      minimal", "└", ""]);
         assert!(List::new("System", &rows[1..2]).is_none());
     }
 

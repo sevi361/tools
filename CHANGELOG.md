@@ -13,6 +13,13 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- The installer's storage question is "Where to install", with the rows Split
+  storage, Erase iPadOS, Use existing partitions and Install from host disk.
+  "Use existing partitions" was "Skip this step", and asks once more in the
+  same words. A row that can't be taken says "not available", with the same
+  circle as the others in place of a dot.
+- The Device line says "pwned DFU" where the device is in pwned DFU mode, in
+  place of "DFU".
 - `orchard resize` asks how a 32-bit iPhone, iPad or iPod that runs iOS is
   started, as `install` does: kDFU, from its jailbroken iOS, or DFU mode, where
   a Raspberry Pi Pico opens it. `--no-kloader` answers DFU mode.
@@ -539,6 +546,25 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Installer and launcher
 
+- In the terminal, other connected devices are only mentioned right before a
+  tool that can't be pointed at one device (palera1n, checkra1n) starts.
+  "More than one device connected" also appeared when the chosen one left USB
+  for a moment.
+- "… is using your iPhone" is said of the device the run is for, also with
+  others connected, and no longer of another one.
+- A 32-bit iPhone, iPad or iPod found in pwned DFU mode is split from there:
+  the install asked for a restart into iOS first. After the split it waits
+  for pwned DFU mode again, or goes through kDFU where it came that way,
+  instead of asking how to enter DFU mode.
+- iOS is resized by the ramdisk route by default from A5 to A10X, in the
+  window as in the terminal: from Apple's restore system, without starting
+  iOS and without a jailbreak, on iOS up to 10.2.1 on the 32-bit devices and
+  from iOS 12 on the others. The window took palera1n, checkra1n or a helper
+  app there until the ramdisk was chosen in the Options; they stay there. On
+  the A11 Dopamine stays the default where it takes the iOS version.
+- The window no longer asks to unlock the device while the ramdisk starts (no
+  Lock Screen comes), and names the Raspberry Pi Pico, not a usbliter8 board,
+  where a 32-bit device has to be opened.
 - While iPadOS shrinks, the status line shows how long the current step has
   run ("current step 35 s"). A shrink step that runs for 45 minutes without
   finishing is reported as a failed split ("A shrink step has run for 45 min

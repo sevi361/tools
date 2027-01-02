@@ -17,7 +17,7 @@ fn air() -> Device {
             access: vec![
                 Access { named: false, helper: Helper::Amethyst, versions: vec![(v(12, 0, 0), Some(v(13, 7, 0)))] },
                 Access { named: false, helper: Helper::Checkra1n, versions: vec![(v(12, 0, 0), Some(v(14, 8, 1)))] },
-                Access { named: true, helper: Helper::Ramdisk, versions: vec![(v(12, 0, 0), None)] },
+                Access { named: false, helper: Helper::Ramdisk, versions: vec![(v(12, 0, 0), None)] },
             ],
             boot: vec![Start::Ibss, Start::Checkra1n],
             kdfu: false,
@@ -31,7 +31,7 @@ fn air() -> Device {
 }
 
 fn terminal() -> Options {
-    Options { wait_for_start: true, restart_linux: true, recommend_named: true, settles_storage: true, picks_device: true, ..Options::default() }
+    Options { wait_for_start: true, restart_linux: true, settles_storage: true, picks_device: true, ..Options::default() }
 }
 
 /// The flow in `state`, the device last seen in DFU mode.

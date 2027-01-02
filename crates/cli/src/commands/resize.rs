@@ -355,7 +355,6 @@ fn by_flow(global: &Global, args: &Args, ramdisk: bool, started: Instant) -> Res
         wait_for_start: true,
         restart_linux: true,
         asks_linux_password: true,
-        recommend_named: true,
         asks_passcode_history: true,
         leaves_recovery: true,
         reconnects: true,

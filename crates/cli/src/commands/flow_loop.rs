@@ -1020,7 +1020,6 @@ pub fn installing(ui: &Ui, global: &crate::args::Global, args: &install::Install
         from_proxy: true,
         restart_linux: true,
         asks_linux_password: true,
-        recommend_named: true,
         asks_passcode_history: true,
         settles_storage: true,
         leaves_recovery: true,
@@ -1159,7 +1158,6 @@ pub fn launch(global: &crate::args::Global, args: &install::LaunchArgs) -> ExitC
             wait_for_start: true,
             restart_linux: install::restarts_linux(args),
             asks_linux_password: true,
-            recommend_named: true,
             asks_passcode_history: true,
             settles_storage: true,
             leaves_recovery: true,
@@ -1321,7 +1319,7 @@ mod tests {
         let mut options = driver::Options::new(app);
         options.asks_system = true;
         options.cache = std::env::temp_dir().join(format!("orchard-flow-loop-{}", std::process::id()));
-        options.flow_options = orchard_flow::Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, picks_device: true, quiet_fetches: true, ..Default::default() };
+        options.flow_options = orchard_flow::Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, picks_device: true, quiet_fetches: true, ..Default::default() };
         (program, options)
     }
 
@@ -1406,7 +1404,8 @@ mod tests {
     }
 
     pub(super) const DOWN: &str = "\x1b[B";
-    pub(super) const TO_DFU: [(&str, &str); 8] = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Split the storage", DOWN), ("● Erase iPadOS", DOWN), ("● A disk file on this computer", DOWN), ("● Skip this step", "\r"), ("Skip this step?", DOWN), ("● Skip", "\r")];
+    pub(super) const UP: &str = "\x1b[A";
+    pub(super) const TO_DFU: [(&str, &str); 7] = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Split storage", DOWN), ("● Erase iPadOS", DOWN), ("● Use existing partitions", "\r"), ("Use existing partitions?", DOWN), ("● Use them", "\r")];
 
     const ACCOUNT: [(&str, &str); 5] = [("◆  Password for the tablet user", "correct horse\r"), ("│  Repeat", "correct horse\r"), ("◆  Lock screen PIN", "123456\r"), ("│  Repeat", "123456\r"), ("◆  SSH", "\r")];
 
@@ -1416,7 +1415,7 @@ mod tests {
     #[test]
     fn the_32_bit_phone_is_asked_about_the_storage_with_its_rows_greyed() {
         let script = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
-        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● kDFU", "\r"), ("● A disk file on this computer", DOWN), ("● Skip this step", "\r")].into_iter().chain(ACCOUNT).chain([("Enter install", "\r"), ("◆  Install Omarchy A?", "\r"), ("effect:StartInstall", "")]).collect();
+        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● kDFU", "\r"), ("● Install from host disk", UP), ("● Use existing partitions", "\r")].into_iter().chain(ACCOUNT).chain([("Enter install", "\r"), ("◆  Install Omarchy A?", "\r"), ("effect:StartInstall", "")]).collect();
         let played = plays_as(terminal(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
         // Taken as it is: into kDFU from its iOS, and the install on the
@@ -1424,7 +1423,7 @@ mod tests {
         let kdfu = at(&played.effects, |e| matches!(e, Effect::EnterKdfu { .. }));
         assert!(at(&played.effects, |e| matches!(e, Effect::BootInstallEnv(_))) > kdfu);
         assert!(!played.effects.contains(&Effect::UseDiskFile), "{:#?}", played.effects);
-        assert!(played.shown.iter().any(|row| row == "│  Skip this step"), "{:#?}", played.shown);
+        assert!(played.shown.iter().any(|row| row == "│  Use existing partitions"), "{:#?}", played.shown);
     }
 
     /// The question as the iPhone 5 has it: four rows, two greyed (on the
@@ -1432,17 +1431,17 @@ mod tests {
     #[test]
     fn the_32_bit_phones_question_shows_every_row() {
         let script = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
-        let played = plays_as(terminal(), &script, &[("◆  System", "\r"), ("◆  Version", "\r"), ("● kDFU", "\r"), ("● A disk file on this computer", "")]);
+        let played = plays_as(terminal(), &script, &[("◆  System", "\r"), ("◆  Version", "\r"), ("● kDFU", "\r"), ("● Install from host disk", "")]);
         eprintln!("{}", played.shown.join("\n"));
-        let from = played.shown.iter().position(|row| row == "◆  Storage").expect("the question");
+        let from = played.shown.iter().position(|row| row == "◆  Where to install").expect("the question");
         let rows: Vec<&str> = played.shown[from + 1..from + 5].iter().map(String::as_str).collect();
         assert_eq!(
             rows,
             [
-                "│  · Split the storage              iOS gives up space for…",
-                "│  · Erase iOS                      everything on it goes",
-                "│  ● A disk file on this computer   iOS stays as it is",
-                "│  ○ Skip this step                 only if this iPhone ha…",
+                "│  ○ Split storage             not available",
+                "│  ○ Erase iOS                 not available",
+                "│  ○ Use existing partitions   if it was set up before",
+                "│  ● Install from host disk    iOS stays as it is",
             ]
         );
     }
@@ -1502,7 +1501,7 @@ mod tests {
         let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Erase Fire OS", "\r"), ("Put your Fire TV Stick in download mode", "")].into_iter().chain(ACCOUNT).chain([("Type erase to continue", "")]).collect();
         let played = plays_as(stick(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
-        let from = played.shown.iter().position(|row| row == "◇  Storage").expect("the question, answered");
+        let from = played.shown.iter().position(|row| row == "◇  Where to install").expect("the question, answered");
         assert_eq!(played.shown[from + 1], "│  Erase Fire OS");
         // Nothing was approved by the row: the word is still asked, and
         // nothing is written before it.
@@ -1513,7 +1512,7 @@ mod tests {
     #[test]
     fn the_stick_takes_a_disk_file_chosen_before_its_steps() {
         let script = [("ORCHARD_DEMO_DEVICE", "firetv")];
-        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Erase Fire OS", DOWN), ("● A disk file on this computer", "\r"), ("Put your Fire TV Stick in download mode", "")].into_iter().chain(ACCOUNT).chain([("end:Installed Omarchy A", "")]).collect();
+        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Erase Fire OS", DOWN), ("● Install from host disk", "\r"), ("Put your Fire TV Stick in download mode", "")].into_iter().chain(ACCOUNT).chain([("end:Installed Omarchy A", "")]).collect();
         let played = plays_as(stick(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
         let disk = at(&played.effects, |e| *e == Effect::UseDiskFile);
@@ -1531,7 +1530,7 @@ mod tests {
         eprintln!("{}", played.shown.join("\n"));
         let played = plays_as(terminal(), &script, &[("◆  System", "\r"), ("◆  Version", "\r"), ("d disk file", "d"), ("effect:UseDiskFile", "")]);
         eprintln!("{}", played.shown.join("\n"));
-        assert!(played.shown.windows(2).any(|rows| rows[0] == "◇  Storage" && rows[1] == "│  A disk file on this computer"), "{:#?}", played.shown);
+        assert!(played.shown.windows(2).any(|rows| rows[0] == "◇  Storage" && rows[1] == "│  Install from host disk"), "{:#?}", played.shown);
     }
 
     /// `--demo=unreadable`: the iPhone 4s whose install system can't read
@@ -1541,10 +1540,10 @@ mod tests {
     #[test]
     fn a_storage_that_cant_be_read_leads_to_the_disk_file_in_the_same_run() {
         let script = [("ORCHARD_DEMO_DEVICE", "n94"), ("ORCHARD_DEMO_KDFU", "1"), ("ORCHARD_DEMO_MODE", "pwned"), ("ORCHARD_DEMO_STORAGE", "unreadable")];
-        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● A disk file on this computer", DOWN), ("● Skip this step", "\r")]
+        let steps: Vec<(&str, &str)> = [("◆  System", "\r"), ("◆  Version", "\r"), ("● Install from host disk", UP), ("● Use existing partitions", "\r")]
             .into_iter()
             .chain(ACCOUNT)
-            .chain([("▲  Storage did not come up within 30 s", ""), ("· Skip this step", "\r"), ("end:Installed Omarchy A", "")])
+            .chain([("▲  Storage did not come up within 30 s", ""), ("○ Use existing partitions   not available", "\r"), ("end:Installed Omarchy A", "")])
             .collect();
         let played = plays_as(terminal(), &script, &steps);
         eprintln!("{}", played.shown.join("\n"));
@@ -1724,7 +1723,7 @@ mod tests {
 
 #[cfg(test)]
 mod launch_tests {
-    use super::tests::{plays_as, program_of, DOWN};
+    use super::tests::{plays_as, program_of, DOWN, UP};
     use super::*;
     use orchard_flow::App;
 
@@ -1745,13 +1744,12 @@ mod launch_tests {
 
 #[cfg(test)]
 mod room_tests {
-    use super::tests::{plays_as, program_of, DOWN, TO_DFU};
+    use super::tests::{plays_as, program_of, DOWN, UP, TO_DFU};
     use super::*;
     use orchard_flow::assets::Asset;
     use orchard_flow::App;
 
     const GB: u64 = 1_000_000_000;
-    const UP: &str = "\x1b[A";
     const MISSED: &str = "That didn't work. Your iPad started iPadOS again.";
 
     /// `orchard dfu enter`'s program, on the scripted device.
@@ -1767,7 +1765,7 @@ mod room_tests {
         let (mut program, mut options) = program_of(App::Installer);
         program.ends = flow_view::EndsAt::Room;
         options.asks_system = false;
-        options.flow_options = orchard_flow::Options { only_room: true, wait_for_start: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, leaves_recovery: true, quiet_fetches: true, ..Default::default() };
+        options.flow_options = orchard_flow::Options { only_room: true, wait_for_start: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, leaves_recovery: true, quiet_fetches: true, ..Default::default() };
         (program, options)
     }
 
@@ -1789,7 +1787,7 @@ mod room_tests {
     #[test]
     fn a_slow_driver_asks_nothing_twice() {
         let script = [("ORCHARD_DEMO_SECOND", "1"), ("ORCHARD_DEMO_SLOW", "2.4")];
-        let steps = [("◆  Device", DOWN), ("● iPad", "\r"), ("◆  System", DOWN), ("● Minimal Alpine", UP), ("● Omarchy A", "\r"), ("◆  Version", "\r"), ("◆  Storage", "")];
+        let steps = [("◆  Device", DOWN), ("● iPad", "\r"), ("◆  System", DOWN), ("● Minimal Alpine", UP), ("● Omarchy A", "\r"), ("◆  Version", "\r"), ("◆  Where to install", "")];
         let played = plays_as(program_of(App::Installer), &script, &steps);
         let shown = played.shown.join("\n");
         eprintln!("{shown}");
@@ -1863,14 +1861,14 @@ mod room_tests {
         let kdfu = [("ORCHARD_DEMO_DEVICE", "n42"), ("ORCHARD_DEMO_KDFU", "1")];
         let install = || (program_of(App::Installer), &[("◆  System", "\r"), ("◆  Version", "\r")][..]);
         let launch = || (program_of(App::Launcher), &[][..]);
-        let storage = &[("● A disk file on this computer", DOWN), ("● Skip this step", "\r")][..];
+        let storage = &[("● Install from host disk", UP), ("● Use existing partitions", "\r")][..];
         for (name, (program, before), after) in [("run", (guided(true), &[][..]), &[][..]), ("install", install(), storage), ("launch", launch(), &[][..])] {
             let asked = [("◆  How to start it", ""), ("● kDFU", "\r")];
             let steps: Vec<(&str, &str)> = before.iter().copied().chain(asked).chain(after.iter().copied()).chain([("effect:EnterKdfu", "")]).collect();
             let played = plays_as(program, &kdfu, &steps);
             assert_eq!(played.shown.join("\n").matches("How to start it").count(), 1, "{name}: {:#?}", played.shown);
         }
-        let storage = &[storage[0], storage[1], ("● Don't skip", DOWN), ("● Skip", "\r")][..];
+        let storage = &[storage[0], storage[1], ("● Go back", DOWN), ("● Use them", "\r")][..];
         for (name, (program, before), after) in [("install", install(), storage), ("launch", launch(), &[][..])] {
             let asked = [("● kDFU", UP), ("● DFU mode", "\r")];
             let steps: Vec<(&str, &str)> = before.iter().copied().chain(asked).chain(after.iter().copied()).chain([("in pwned DFU mode with your board", "")]).collect();

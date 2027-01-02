@@ -18,26 +18,28 @@ below say what each step does. A run without a terminal asks nothing, and
 The storage comes before DFU mode, so making room takes two rounds into DFU
 mode (the resize, then the install) and erasing iPadOS one. The question has
 the same four rows on every device and in every mode it is found in; a row
-that can't be taken on this device is greyed, and the first that can is lit:
+that can't be taken on this device is greyed ("not available"), and the first
+that can is lit (the existing partitions only where nothing else can be
+taken):
 
-- **Split the storage**, the first install's way: iPadOS gives up space, with the code of [`orchard resize`](resize.md)
+- **Split storage**, the first install's way: iPadOS gives up space, with the code of [`orchard resize`](resize.md)
   from the ramdisk, or with an app where the ramdisk doesn't start
   ([The helper that resizes](#the-helper-that-resizes)). The run goes on with
   the install by itself. Greyed where no helper fits the device or its iOS
-  (the 32-bit boards, an A12 or A13 outside iOS or with an iOS the app
-  doesn't cover).
+  (a 32-bit board above iOS 10.2.1, an A12 or A13 outside iOS or with an
+  iOS the app doesn't cover).
 - **Erase iPadOS**: the system gets the whole storage
   ([Erasing iPadOS](#erasing-ipados)). Greyed on the 32-bit boards. On a
   Fire TV Stick or a Galaxy it is the one way onto the device, approved
   with the typed word once the install system has read the storage.
-- **A disk file on this computer**: what `--disk` does
+- **Use existing partitions**, only for a device that was set up before: into
+  the space that was split off then. It is asked once more, as nothing tells
+  before DFU mode whether there is any. Nothing is erased without another
+  question.
+- **Install from host disk**: into a disk file on this computer, what `--disk` does
   ([Into a disk file](#into-a-disk-file)); the device's own system stays as
   it is. A file of that name that is there already is asked about. Greyed
   for a system that brings its own kernel.
-- **Skip this step**, only for a device that has been set up before: into the
-  space that was split off then. It is asked once more, as nothing tells
-  before DFU mode whether there is any. Nothing is erased without another
-  question.
 
 Where the install system can't read the device's storage (an iPhone 4s,
 whose flash its kernel doesn't show), nothing was written and the same
@@ -198,7 +200,7 @@ into iPadOS.
   it was made for (`orchard/disk.json`).
 
 `--disk` takes the place of `--split` and `--no-split`. At a terminal the
-storage question offers the same as "A disk file on this computer", with
+storage question offers the same as "Install from host disk", with
 Orchard's own name for the file.
 
 ## Without a terminal
@@ -259,10 +261,12 @@ orchard --json install NAME --yes --no-ssh \
 ## The helper that resizes
 
 `--access ROUTE` names how iPadOS is entered for the resize; without it the
-first route that fits the device and its version is taken. Naming a route also
+recommended route is taken: `ramdisk` on A5 to A10X wherever it takes the
+iOS version, Dopamine on the A11 where it fits, else the first route that
+fits. The installer's window takes the same one. Naming a route also
 answers "Next, make room": the run goes to the split screen without asking
-whether to split. `--dopamine`,
-`--amethyst` and `--ramdisk` are short forms, as `orchard resize` has them.
+whether to split. `--dopamine`, `--amethyst` and `--ramdisk` are short
+forms, as `orchard resize` has them.
 palera1n and checkra1n are boot routes too, so they have no short form here:
 `--access palera1n` or `--boot palera1n` says which is meant.
 
@@ -272,7 +276,7 @@ palera1n and checkra1n are boot routes too, so they have no short form here:
 | `checkra1n` | the same with checkra1n (iOS 12 to 14) |
 | `dopamine` | a helper app is signed with your Apple ID and installed while iPadOS runs; no DFU mode for this step |
 | `amethyst` | the same in the Amethyst app, for iOS 12.0 to 13.7 (where the data puts it); the device restarts once on the way |
-| `ramdisk` | the device goes through DFU mode into Apple's own restore system, and iOS is resized from there without starting it and without a jailbreak. The first choice on A7 to A10X with iOS 12 and later ([resize.md](resize.md)) |
+| `ramdisk` | the device goes through DFU mode into Apple's own restore system, and iOS is resized from there without starting it and without a jailbreak. The first choice on A7 to A10X with iOS 12 and later, and on A5 to A6X up to iOS 10.2.1 ([resize.md](resize.md)) |
 
 With `dopamine` and `amethyst` the run asks for the Apple ID and its password
 (`--apple-id ID`, `--apple-password-file FILE`), then for the code Apple

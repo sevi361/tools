@@ -77,7 +77,7 @@ fn ipad8() -> Device {
     Device { id: DeviceId("0x5E6F".into()), name: "iPad (8th generation)".into(), support: Support::Unsupported, ..ipad6() }
 }
 
-fn fresh() -> Layout {
+pub(crate) fn fresh() -> Layout {
     Layout { total_gb: 128, ipados_gb: 128, ipados_used_gb: 41, ipados_floor_gb: 0, exact: None, snapshot: None, outside: vec![], goes: None, outside_bytes: 0, stays: vec![] }
 }
 
@@ -3504,11 +3504,11 @@ fn no_room_says_how_much_is_needed_and_there() {
     assert!(!what.contains("unpartitioned"), "{what}");
 }
 
-/// The ramdisk route: the default where the data puts it first, by name
-/// only where the data says so; started without the overlay, and after the
+/// The ramdisk route: the default wherever it takes the device's iOS,
+/// wherever the data has it; started without the overlay, and after the
 /// split the device restarts into iOS for the round into DFU mode.
 #[test]
-fn the_ramdisk_route_is_the_default_where_the_data_puts_it_first_and_restarts_after_the_split() {
+fn the_ramdisk_route_is_the_default_and_restarts_after_the_split() {
     let ramdisk = |named| Access { named, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] };
     let with = |named| {
         let mut d = ipad6();
@@ -3526,8 +3526,8 @@ fn the_ramdisk_route_is_the_default_where_the_data_puts_it_first_and_restarts_af
     // Below what it takes, the next that fits.
     assert_eq!(rules::default_helper(&on(with_route(), "11.4")), rules::default_helper(&on(ipad6(), "11.4")));
     // Marked as taken by name only (board data from before it was the
-    // default): never the default, even where it is the only one.
-    assert_eq!(rules::helper(&Options::default(), &with(true)), Some(Helper::Palera1n));
+    // default): taken all the same, though not as the data's own default.
+    assert_eq!(rules::helper(&Options::default(), &with(true)), Some(Helper::Ramdisk));
     assert_eq!(rules::default_helper(&Device { routes: Routes { access: vec![ramdisk(true)], ..ipad.routes.clone() }, ..ipad.clone() }), None);
     // Another route by name is taken in its place.
     assert_eq!(rules::helper(&Options { helper: Some(Helper::Palera1n), ..Options::default() }, &ipad), Some(Helper::Palera1n));
@@ -5093,7 +5093,7 @@ fn devices_beside_it_refuse_palera1n_and_not_ibss() {
     // checkra1n's waits by itself, an app is put on the device by its name.
     let ipad = || {
         let mut d = on(ipad6(), "16.5");
-        d.routes.access.push(Access { named: true, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] });
+        d.routes.access.push(Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] });
         d.routes.access[2].versions = vec![(v("12.0"), None)];
         d
     };
@@ -5574,7 +5574,7 @@ fn routed(os: &str, a11: bool, ramdisk: bool) -> Device {
         Access { named: false, helper: Helper::Dopamine, versions: vec![(v("15.0"), Some(v("18.7.1")))] },
     ];
     if ramdisk {
-        access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] });
+        access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] });
     }
     Device { os: OsVersion::Exact(v(os)), a11, routes: Routes { access, boot: a10().boot, kdfu: false, from_dfu: false }, ..ipad6() }
 }
@@ -5605,35 +5605,47 @@ fn on_the_a11_dopamine_goes_first_and_the_ramdisk_route_is_offered_last() {
 }
 
 #[test]
-fn a_program_that_recommends_takes_the_first_choice_and_the_window_the_datas_default() {
-    let terminal = Options { recommend_named: true, ..Options::default() };
+fn the_window_and_the_terminal_take_the_same_helper_the_ramdisk_route_first() {
+    let window = Options::default();
+    let terminal = Options { wait_for_start: true, asks_passcode_history: true, settles_storage: true, ..Options::default() };
+    let old = Device { arm: true, routes: Routes { access: vec![Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] }], ..a10() }, os: OsVersion::Exact(v("9.3.6")), ..ipad6() };
     let ipad = routed("17.7.11", false, true);
-    // The data marks the ramdisk route as taken only by name.
-    assert_eq!(rules::helper(&Options::default(), &ipad), Some(Helper::Palera1n));
-    assert_eq!(rules::helper(&terminal, &ipad), Some(Helper::Ramdisk));
-    // A choice stays a choice.
-    let chosen = |helper| Options { helper: Some(helper), ..terminal.clone() };
-    assert_eq!(rules::helper(&chosen(Helper::Dopamine), &ipad), Some(Helper::Dopamine));
-    // One that doesn't fit the version gives way to the recommended one.
-    assert_eq!(rules::helper(&chosen(Helper::Checkra1n), &ipad), Some(Helper::Ramdisk));
-    // The A11: Dopamine first; the ramdisk route only where it is chosen,
-    // and only for the program that offers it there.
     let a11 = routed("16.7.16", true, false);
-    assert_eq!(rules::helper(&terminal, &a11), Some(Helper::Dopamine));
-    assert_eq!(rules::helper(&chosen(Helper::Ramdisk), &a11), Some(Helper::Ramdisk));
-    assert_eq!(rules::helper(&Options { helper: Some(Helper::Ramdisk), ..Options::default() }, &a11), Some(Helper::Dopamine));
+    let chosen = |options: &Options, helper| Options { helper: Some(helper), ..options.clone() };
+    for options in [&window, &terminal] {
+        // A 32-bit board, an A10; also by board data that still says "only
+        // by name".
+        assert_eq!(rules::helper(options, &old), Some(Helper::Ramdisk));
+        assert_eq!(rules::helper(options, &ipad), Some(Helper::Ramdisk));
+        let mut named = ipad.clone();
+        named.routes.access[0].named = true;
+        named.routes.access.rotate_left(1);
+        assert_eq!(rules::helper(options, &named), Some(Helper::Ramdisk));
+        // An iOS it doesn't take.
+        assert_eq!(rules::helper(options, &Device { os: OsVersion::Exact(v("10.3.4")), ..old.clone() }), None);
+        // A choice stays a choice; one that doesn't fit the version gives
+        // way to the recommended one.
+        assert_eq!(rules::helper(&chosen(options, Helper::Dopamine), &ipad), Some(Helper::Dopamine));
+        assert_eq!(rules::helper(&chosen(options, Helper::Checkra1n), &ipad), Some(Helper::Ramdisk));
+        // The A11: Dopamine first.
+        assert_eq!(rules::helper(options, &a11), Some(Helper::Dopamine));
+    }
+    // The ramdisk route there only for a program that asks about the
+    // passcode, also where nothing else fits.
+    assert_eq!(rules::helper(&chosen(&terminal, Helper::Ramdisk), &a11), Some(Helper::Ramdisk));
+    assert_eq!(rules::helper(&chosen(&window, Helper::Ramdisk), &a11), Some(Helper::Dopamine));
+    assert_eq!(rules::helper(&window, &routed("11.4", true, false)), None);
     // The flow's tools and its helper follow the same rule.
-    let flow = Flow { state: State::Found { device: ipad.clone(), mode: UsbMode::Normal, confirm_skip: false, restart: false }, options: terminal.clone(), ..Flow::new() };
+    let flow = Flow { state: State::Found { device: ipad.clone(), mode: UsbMode::Normal, confirm_skip: false, restart: false }, options: terminal, ..Flow::new() };
     assert_eq!(flow.helper(), Some(Helper::Ramdisk));
-    // SetOptions keeps what is the program's.
     let (flow, _) = step(App::Installer, flow, Event::SetOptions(Options { helper: Some(Helper::Palera1n), ..Options::default() }));
-    assert!(flow.options.recommend_named && flow.helper() == Some(Helper::Palera1n));
+    assert_eq!(flow.helper(), Some(Helper::Palera1n));
 }
 
 // ---- The A11's question ----
 
 fn a11_flow(helper: Helper, asks: bool, mode: UsbMode) -> Flow {
-    let options = Options { helper: Some(helper), recommend_named: true, asks_passcode_history: asks, ..Options::default() };
+    let options = Options { helper: Some(helper), asks_passcode_history: asks, ..Options::default() };
     let flow = Flow { options, ..Flow::new() };
     steps_in(App::Installer, flow, vec![Event::Started, seen(routed("16.7.16", true, false), mode)]).0
 }
@@ -5713,7 +5725,7 @@ fn an_a11_that_reaches_dfu_mode_unasked_waits_there_for_the_answer() {
 #[test]
 fn a_passcode_set_now_blocks_the_ramdisk_route_too_where_the_history_is_asked() {
     let locked = Device { passcode: Some(true), ..routed("16.7.16", true, false) };
-    let asks = Options { helper: Some(Helper::Ramdisk), recommend_named: true, asks_passcode_history: true, ..Options::default() };
+    let asks = Options { helper: Some(Helper::Ramdisk), asks_passcode_history: true, ..Options::default() };
     let view = rules::found(App::Installer, &asks, &locked, UsbMode::Normal, false);
     assert_eq!((view.next, view.can_continue), (rules::Next::PasscodeBlocksPalera1n, false));
     // palera1n as ever, whoever asks.
@@ -6104,16 +6116,16 @@ fn a_device_the_install_takes_whole_keeps_its_own_approval() {
 
 // ---- Every route's files are assets ----
 
-/// An iPad whose data has the ramdisk route, taken only by name, in iOS.
+/// An iPad whose data has the ramdisk route, in iOS.
 fn with_ramdisk_route() -> Device {
     let mut device = on(ipad6(), "16.5");
-    device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] });
+    device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("12.0"), None)] });
     device
 }
 
-/// The terminal's program options: it recommends the ramdisk route.
+/// The terminal's program options, with no helper chosen: the ramdisk route.
 fn recommending() -> Options {
-    Options { recommend_named: true, wait_for_start: true, ..Options::default() }
+    Options { wait_for_start: true, ..Options::default() }
 }
 
 /// What a frontend can't delay: after each event, exactly these fetches.
@@ -6153,8 +6165,8 @@ fn every_fetch_has_its_event() {
             ],
         ),
         (
-            "the window, the data's default",
-            Options::default(),
+            "palera1n from the start",
+            Options { helper: Some(Helper::Palera1n), ..Options::default() },
             false,
             vec![
                 (Event::Started, vec![RootImage]),
@@ -6210,7 +6222,8 @@ fn nothing_is_waited_for_that_was_not_started() {
     let id = ipad().id;
     let dopamine = Options { helper: Some(Helper::Dopamine), ..Options::default() };
     let runs: Vec<(Options, Vec<Event>)> = vec![
-        // Split by palera1n, then the install.
+        // Split by palera1n, then the install; the same by the ramdisk route.
+        (Options { helper: Some(Helper::Palera1n), ..Options::default() }, vec![Event::Started, seen(ipad(), UsbMode::Normal), Event::Continue, Event::Detached { id: id.clone() }, dfu(ipad()), Event::AssetReady(Asset::Palera1n), Event::AssetReady(Asset::Overlay), Event::IpadosReady { layout: fresh() }, Event::Approve(true), Event::Continue, Event::SplitFinished { ok: true }, Event::Continue, dfu(ipad()), Event::ChainFailed("no".into()), dfu(ipad()), Event::EnvReady { layout: installed_layout() }]),
         (Options::default(), vec![Event::Started, seen(ipad(), UsbMode::Normal), Event::Continue, Event::Detached { id: id.clone() }, dfu(ipad()), Event::AssetReady(Asset::Palera1n), Event::AssetReady(Asset::Overlay), Event::IpadosReady { layout: fresh() }, Event::Approve(true), Event::Continue, Event::SplitFinished { ok: true }, Event::Continue, dfu(ipad()), Event::ChainFailed("no".into()), dfu(ipad()), Event::EnvReady { layout: installed_layout() }]),
         // The ramdisk route, chosen by the terminal's default; then palera1n instead.
         (recommending(), vec![Event::Started, seen(ipad(), UsbMode::Normal), Event::Continue, Event::Continue, Event::Detached { id: id.clone() }, dfu(ipad()), Event::ChainFailed("no".into()), Event::SetOptions(Options { helper: Some(Helper::Palera1n), ..Options::default() }), Event::OptionsDone, Event::Continue, dfu(ipad())]),
@@ -6592,7 +6605,7 @@ fn review_5_a_run_that_only_makes_room_never_installs() {
     assert!(matches!(flow.state, State::Found { restart: true, .. }));
     // A 32-bit board never gets back into pwned DFU mode by itself: the
     // ramdisk route starts from where it is, whatever its iOS.
-    let routes = Routes { access: vec![Access { named: true, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] }], boot: vec![Start::Ibss], kdfu: false, from_dfu: false };
+    let routes = Routes { access: vec![Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] }], boot: vec![Start::Ibss], kdfu: false, from_dfu: false };
     let phone = Device { arm: true, routes, ..ipad6() };
     let options = Options { only_room: true, helper: Some(Helper::Ramdisk), ..Options::default() };
     let view = rules::found(App::Installer, &options, &phone, UsbMode::PwnedDfu, false);
@@ -7377,7 +7390,7 @@ fn nothing_is_resized_or_erased_by_a_split_that_was_not_confirmed() {
     let (mut resized, mut with_parts, mut after_snapshot, mut refused, mut cancelled, mut in_gb, mut kept) = (0, 0, 0, 0, 0, 0, 0);
     for seed in 1..=500u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let options = Options { settles_storage: seed % 2 == 0, only_room: seed % 7 == 0, recommend_named: seed % 3 == 0, ..Options::default() };
+        let options = Options { settles_storage: seed % 2 == 0, only_room: seed % 7 == 0, ..Options::default() };
         let only_room = options.only_room;
         let (mut flow, _) = steps_in(App::Installer, Flow { options, ..Flow::new() }, vec![Event::Started]);
         // The storages as they really are.

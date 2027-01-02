@@ -1507,11 +1507,17 @@ impl<O: Observer> Driver<O> {
                                 (only.is(d, ecid.as_deref()) && only.board_is(watcher.board_of(&catalog, d).as_deref())) || (ecid.is_none() && named_at.as_deref() == Some(d.location.as_str()))
                             })
                         });
-                        // Who else has the run's device open, where there is exactly one.
+                        // Who else has the run's device open: the one it is for, whatever
+                        // else is connected; before that, the only one there is.
+                        let own = flow.state.device().map(|device| &device.id).or(flow.chosen.as_ref());
+                        let used = match own {
+                            Some(id) => named.iter().find(|d| watcher.is_target(d, id)),
+                            None => named.first().filter(|_| named.len() == 1),
+                        };
                         if !using_asked && Instant::now() >= using_next {
                             using_next = Instant::now() + Duration::from_secs(1);
-                            match named.as_slice() {
-                                [device] => {
+                            match used {
+                                Some(device) => {
                                     using_asked = true;
                                     let (tx, location) = (using_tx.clone(), device.location.clone());
                                     std::thread::spawn(move || drop(tx.send(crate::using::program(&location))));
@@ -2081,10 +2087,10 @@ mod timer_tests {
     fn the_ramdisk_files_stay_wanted_while_the_flow_holds_them() {
         use orchard_flow::{step, Helper, UsbMode};
         let app = App::Installer;
-        let options = orchard_flow::Options { recommend_named: true, wait_for_start: true, settles_storage: true, ..Default::default() };
+        let options = orchard_flow::Options { wait_for_start: true, settles_storage: true, ..Default::default() };
         let mut device = crate::demo::device();
         device.os = orchard_flow::OsVersion::Exact(orchard_flow::Version(16, 5, 0));
-        device.routes.access.insert(0, orchard_flow::Access { named: true, helper: Helper::Ramdisk, versions: vec![(orchard_flow::Version(12, 0, 0), None)] });
+        device.routes.access.insert(0, orchard_flow::Access { named: false, helper: Helper::Ramdisk, versions: vec![(orchard_flow::Version(12, 0, 0), None)] });
         let mut flow = Flow { options: options.clone(), ..Flow::new() };
         assert!(!wants_ramdisk(&flow));
         for event in [Event::Started, Event::Attached { device: device.clone(), mode: UsbMode::Normal }] {

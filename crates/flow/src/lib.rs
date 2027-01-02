@@ -2348,6 +2348,10 @@ impl Flow {
         if self.state.working().is_some() || self.others.is_empty() || self.others.iter().any(|o| o.held_by.is_none()) {
             return None;
         }
+        // The one picked is off USB: only work on that one is waited for.
+        if self.awaits_chosen().is_some_and(|picked| self.others.iter().any(|o| o.name != picked.name)) {
+            return None;
+        }
         let one = self.others.len() == 1;
         let mut programs: Vec<&str> = self.others.iter().filter_map(|o| o.held_by.as_deref()).filter(|p| !p.is_empty()).collect();
         programs.dedup();
@@ -2391,11 +2395,16 @@ impl Flow {
     }
 
     /// The devices that keep the app from going on, as its screen lists
-    /// them: every Apple device on USB while the run is for none of them
-    /// in particular; for a device named or chosen, the ones beside it
+    /// them. For a device named or chosen: the ones beside it, and only
     /// while the tool that starts it next takes the first device it finds.
+    /// A program that asks which device is meant ([`Options::picks_device`])
+    /// has no other reason, but that other work holds all there are
+    /// ([`Flow::in_use`]); for one that doesn't, every Apple device on USB
+    /// is in the way while the run is for none of them in particular.
     pub fn in_the_way(&self) -> &[Other] {
-        if !self.others.is_empty() {
+        // (Nothing to pick from: none of them says which one it is.)
+        let nameless = self.chosen.is_none() && matches!(self.state, State::Connect);
+        if !self.others.is_empty() && (!self.options.picks_device || nameless || self.in_use().is_some()) {
             &self.others
         } else if self.takes_any_device() {
             &self.beside
@@ -2800,7 +2809,9 @@ impl Flow {
     /// leaves the mode it was found in. The same four rows in the same
     /// order on every device and in every mode ([`rules::STORAGE`]); one
     /// that can't be taken there is not `available`, and the first that
-    /// can is `selected`. None where it isn't asked: another program's
+    /// can is `selected` (the existing partitions only where nothing else
+    /// can: nothing tells yet whether there are any). None where it isn't
+    /// asked: another program's
     /// flow, a run that only makes room or ends in DFU mode, an install
     /// into a disk file (which is the answer), a Found that leads nowhere
     /// yet (the device is restarted first), and where no row could be
@@ -2811,9 +2822,9 @@ impl Flow {
     ///   ([`Flow::erase_offered`]); a device whose own system the install
     ///   takes anyway ([`takes_own_system`]) has it as its one way onto
     ///   the device, approved where the flow asks before it erases.
+    /// - Skip: the install goes on from here, on the storage as it is.
     /// - A disk file: every system but one with its own kernel, which a
     ///   disk file can't start.
-    /// - Skip: the install goes on from here, on the storage as it is.
     ///
     /// Asked again after the install system couldn't read the internal
     /// storage ([`Flow::storage_unreadable`]): every row that needs it is
@@ -2844,11 +2855,11 @@ impl Flow {
                 [
                     (internal && !own && makes_room && helpers, if own { Some(Unavailable::Device) } else { no_helper }),
                     (internal && if own { installs } else { view.can_erase }, (!own && !rules::whole_ipad(device)).then_some(Unavailable::Device)),
-                    (disk && installs, None),
                     (internal && !own && installs, own.then_some(Unavailable::Device)),
+                    (disk && installs, None),
                 ]
             }
-            State::CreateAccount { device, .. } | State::NotPrepared { device, .. } if unreadable(device) => [(false, None), (false, None), (disk, None), (false, None)],
+            State::CreateAccount { device, .. } | State::NotPrepared { device, .. } if unreadable(device) => [(false, None), (false, None), (false, None), (disk, None)],
             // A device the install takes whole, before it was answered
             // for: on its steps into download mode (the disk file has to
             // be known before its install system starts), or where it was
@@ -2857,7 +2868,7 @@ impl Flow {
                 if self.storage_taken.as_deref() == Some(device.board.as_str()) {
                     return None;
                 }
-                [(false, Some(Unavailable::Device)), (true, None), (disk, None), (false, Some(Unavailable::Device))]
+                [(false, Some(Unavailable::Device)), (true, None), (false, Some(Unavailable::Device)), (disk, None)]
             }
             // The install system read the storage: room can still be made
             // or the own system erased from here, a disk file taken, or
@@ -2868,13 +2879,14 @@ impl Flow {
                 [
                     (rules::helper(options, device).is_some(), Some(no_helper)),
                     (self.whole_ipad_from_here(), (!rules::whole_ipad(device)).then_some(Unavailable::Device)),
-                    (disk, None),
                     (installs, None),
+                    (disk, None),
                 ]
             }
             _ => return None,
         };
-        let first = rows.iter().position(|(available, _)| *available)?;
+        let lit = |skips: bool| rules::STORAGE.iter().zip(&rows).position(|(value, (available, _))| *available && (skips || *value != rules::Storage::Skip));
+        let first = lit(false).or_else(|| lit(true))?;
         let row = |(at, (value, (available, why))): (usize, (&rules::Storage, (bool, Option<Unavailable>)))| rules::Choice { value: *value, selected: at == first, available, why: why.filter(|_| !available) };
         Some(rules::STORAGE.iter().zip(rows).enumerate().map(row).collect())
     }
@@ -2924,7 +2936,8 @@ impl Flow {
     /// The asset the current step waits for, for "Getting your iPad ready…".
     pub fn waiting_for(&self) -> Option<Asset> {
         let needed: &[Asset] = match self.state {
-            State::WaitingForIpados { .. } => &[Asset::Palera1n, Asset::Overlay],
+            // By the helper in effect: the ramdisk route has no overlay.
+            State::WaitingForIpados { .. } => return self.start_waits_for(),
             State::CreateAccount { .. } | State::Installing { .. } => {
                 &[Asset::Palera1n, Asset::Chain, Asset::RootImage, Asset::PlatformLayer, Asset::Firmware, Asset::KernelPackage]
             }
@@ -4046,6 +4059,10 @@ fn device_picks(app: App, mut flow: Flow, event: Event) -> Result<(Flow, Vec<Eff
         State::Connect | State::Several { .. } | State::Unsupported { .. } | State::UsbAccessNeeded => None,
         state => state.device().filter(|device| !device.id.0.is_empty()).cloned(),
     };
+    // The picked one is back: what was listed without it is beside it.
+    if matches!(&event, Event::Attached { device, .. } if flow.awaits_chosen().is_some() && (flow.chosen.as_ref() == Some(&device.id) || flow.pick_is(device))) && !flow.others.is_empty() {
+        flow.beside = std::mem::take(&mut flow.others);
+    }
     match event {
         // Told while others on USB are not: among the several, for now.
         // (Not a board in its download mode, which waits for nobody.)
@@ -4419,6 +4436,15 @@ fn step_arms(app: App, flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
         Event::Continue if flow.welcome => {
             flow.welcome = false;
             return (flow, out);
+        }
+        // Split from the pwned DFU mode it was found in: the way it gets
+        // there again for the install, not kDFU from an iOS nobody said is
+        // jailbroken.
+        Event::MakeRoom
+            if matches!(&flow.state, State::Found { device, mode: UsbMode::PwnedDfu, restart: false, .. } if rules::ramdisk_needs_pwned(&flow.options, device)) && flow.options.kloader =>
+        {
+            let options = Options { kloader: false, ..flow.options.clone() };
+            return step(app, Flow { options, ..flow }, Event::MakeRoom);
         }
         Event::SetOptions(ref options) => {
             // The orchard follows the system's channel (or what was given at
@@ -6550,6 +6576,11 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
             _ => (S::InstallFailed { device }, none()),
         },
         (S::Found { device, mode, restart: false, .. }, E::Continue) => go_on(app, ctx, device, mode, true),
+        // The ramdisk of a 32-bit board starts from the pwned DFU mode the
+        // board is in: nothing is restarted for it.
+        (S::Found { device, mode: UsbMode::PwnedDfu, restart: false, .. }, E::MakeRoom) if app == App::Installer && rules::ramdisk_needs_pwned(&ctx.options, &device) => {
+            reached_dfu(app, ctx, device, Again::Prepare)
+        }
         // In pwned DFU mode the install comes next; making room needs iOS.
         (S::Found { device, mode: mode @ (UsbMode::PwnedDfu | UsbMode::M1n1), restart: false, .. }, E::MakeRoom) if app == App::Installer => {
             (S::Found { device, mode, confirm_skip: false, restart: true }, none())
@@ -6684,6 +6715,11 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         // hand).
         // The run only made room: back into the device's own system, and done.
         (state @ S::SplitDone { .. }, E::Continue) if ctx.options.only_room => (state, vec![Effect::RestartIpad, Effect::Quit]),
+        // A 32-bit board goes the way it came: kDFU from its iOS once that is
+        // up (below), or pwned DFU mode by the user's board.
+        (S::SplitDone { device, .. }, E::Continue) if rules::ramdisk_needs_pwned(&ctx.options, &device) => {
+            (S::WaitPwned { device, why: Again::Install, failed: 0, left: true, restarting: true }, vec![Effect::RestartIpad])
+        }
         (S::SplitDone { device, .. }, E::Continue) if rules::helper(&ctx.options, &device) == Some(Helper::Ramdisk) => {
             let state = match dfu_round(device, Again::Install, None) {
                 // Skip recovery chosen here: the buttons' steps once iOS is up.
@@ -6779,6 +6815,12 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
             reached_dfu(app, ctx, device, why)
         }
         (S::WaitPwned { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu }) if d.id == device.id => reached_dfu(app, ctx, carried(&d, device), why),
+        // iOS is up after the ramdisk split it, and takes it into kDFU.
+        (S::WaitPwned { device: d, why, left: true, restarting: true, .. }, E::Attached { device, mode: UsbMode::Normal })
+            if d.id == device.id && why.installs() && rules::ramdisk_needs_pwned(&ctx.options, &d) && rules::kdfu_from_ios(&ctx.options, &d, UsbMode::Normal) =>
+        {
+            enter_kdfu(carried(&d, device), why)
+        }
         // iOS again after it had left: that try didn't work.
         (S::WaitPwned { device: d, why, failed, left, restarting }, E::Attached { device, mode: UsbMode::Normal }) if d.id == device.id => {
             // The installer's own restart is no try.

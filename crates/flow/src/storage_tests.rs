@@ -61,7 +61,7 @@ fn galaxy() -> Device {
 
 /// The terminal's options, as its install sets them.
 fn terminal() -> Options {
-    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Options::default() }
+    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Options::default() }
 }
 
 fn release() -> ReleaseInfo {
@@ -76,13 +76,16 @@ fn found(device: Device, mode: UsbMode) -> Flow {
     flow
 }
 
-/// Which rows can be taken, in the question's order; None: not asked.
+/// Which rows can be taken: split, erase, disk file, existing partitions;
+/// None: not asked.
 fn can(flow: &Flow) -> Option<[bool; 4]> {
     let rows = flow.storage_choices(App::Installer)?;
     assert_eq!(rows.iter().map(|row| row.value).collect::<Vec<_>>(), rules::STORAGE, "the same rows in the same order");
-    let first = rows.iter().position(|row| row.available);
-    assert_eq!(rows.iter().position(|row| row.selected), first, "the first that can be taken is lit");
-    Some([rows[0].available, rows[1].available, rows[2].available, rows[3].available])
+    use rules::Storage::*;
+    let can = [Split, Erase, DiskFile, Skip].map(|value| rows.iter().any(|row| row.value == value && row.available));
+    let first = [Split, Erase, DiskFile, Skip].into_iter().zip(can).find(|(_, can)| *can).map(|(value, _)| value);
+    assert_eq!(rows.iter().find(|row| row.selected).map(|row| row.value), first, "the first that can be taken is lit, the existing partitions last");
+    Some(can)
 }
 
 fn steps(mut flow: Flow, events: Vec<Event>) -> (Flow, Vec<Effect>) {
@@ -669,4 +672,48 @@ fn after_the_disk_file_no_approval_ever_names_the_internal_storage() {
     device_install.state = State::CreateAccount { device: ipad(), account: account(), env: None, erase_approved: false, slow: false };
     let (flow, _) = steps(device_install, vec![Event::DiskRead { device: ipad().id, layout: internal(&ipad()) }]);
     assert!(matches!(flow.state, State::CreateAccount { env: None, .. }), "{:?}", flow.state);
+}
+
+/// An iPhone 4s in pwned DFU mode (by its owner's Pico) that is split before
+/// the install: the ramdisk starts from there, as `orchard resize` starts
+/// it. It was asked to be restarted into iOS, where nothing of ours gets it
+/// back from.
+#[test]
+fn a_32_bit_phone_in_pwned_dfu_mode_is_split_from_there() {
+    let ramdisk = Access { named: false, helper: Helper::Ramdisk, versions: vec![(v("1.0"), Some(v("10.2.1")))] };
+    // DFU mode doesn't say which iOS is on it.
+    let phone = || Device { os: OsVersion::Unknown, routes: Routes { access: vec![ramdisk.clone()], ..phone32().routes }, ..phone32() };
+    let flow = found(phone(), UsbMode::PwnedDfu);
+    assert_eq!(can(&flow), Some([true, false, true, true]));
+    // The terminal's choice of the route, then the way on.
+    let chosen = Options { helper: Some(Helper::Ramdisk), ..flow.options.clone() };
+    let (flow, effects) = steps(flow, vec![Event::SetOptions(chosen), Event::OptionsDone, Event::MakeRoom]);
+    assert!(matches!(flow.state, State::WaitingForIpados { .. }), "{:?}", flow.state);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::RestartIpad | Effect::EnterRecovery(_))), "{effects:#?}");
+    // With its ramdisk there it starts at once.
+    let ready = || [Event::AssetReady(Asset::Palera1n), Event::AssetReady(Asset::Ramdisk)];
+    let split = || [Event::IpadosReady { layout: super::tests::fresh() }, Event::Approve(true), Event::Continue, Event::SplitFinished { ok: true }, Event::Continue];
+    let ios = || Device { os: OsVersion::Exact(v("9.3.6")), ..phone() };
+    let gone = || Event::Detached { id: phone().id };
+    let (flow, effects) = steps(found(phone(), UsbMode::PwnedDfu), ready().into_iter().chain([Event::MakeRoom]).collect());
+    assert!(effects.contains(&Effect::BootIpadosWithOverlay(phone().id)), "{effects:#?}");
+    // A start that fails asks for pwned DFU mode again.
+    let (failed, _) = steps(flow.clone(), vec![Event::ChainFailed("no answer".into())]);
+    assert!(matches!(failed.state, State::WaitPwned { why: Again::RetryPrepare, .. }), "{:?}", failed.state);
+    // Split: it restarts into iOS, and the board takes it from there. No
+    // kDFU, no recovery mode.
+    let (flow, effects) = steps(flow, split().to_vec());
+    assert!(effects.contains(&Effect::RestartIpad) && matches!(flow.state, State::WaitPwned { why: Again::Install, restarting: true, .. }), "{:?}", flow.state);
+    let (flow, effects) = steps(flow, vec![gone(), Event::Attached { device: ios(), mode: UsbMode::Normal }]);
+    assert!(effects.is_empty() && matches!(flow.state, State::WaitPwned { failed: 0, left: false, restarting: false, .. }), "{:?}", flow.state);
+    let (_, effects) = steps(flow, vec![gone(), Event::Attached { device: phone(), mode: UsbMode::PwnedDfu }]);
+    assert!(effects.contains(&Effect::BootInstallEnv(phone().id)), "{effects:#?}");
+    // From its jailbroken iOS through kDFU: the same way again, by itself.
+    let (flow, _) = steps(found(ios(), UsbMode::Normal), ready().into_iter().chain([Event::Continue]).collect());
+    assert!(matches!(flow.state, State::EnteringKdfu { why: Again::Prepare, .. }), "{:?}", flow.state);
+    let there = [Event::KdfuLaunched, gone(), Event::Attached { device: phone(), mode: UsbMode::PwnedDfu }];
+    let (flow, _) = steps(flow, there.into_iter().chain(split()).collect());
+    let (flow, effects) = steps(flow, vec![gone(), Event::Attached { device: ios(), mode: UsbMode::Normal }]);
+    assert!(matches!(flow.state, State::EnteringKdfu { why: Again::Install, .. }), "{:?}", flow.state);
+    assert!(effects.contains(&Effect::EnterKdfu { id: phone().id, password: None }), "{effects:#?}");
 }

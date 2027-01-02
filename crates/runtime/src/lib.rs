@@ -105,12 +105,12 @@ pub fn describe(catalog: &Catalog, board: &Board, ecid: &str) -> Device {
 
 /// The routes that fit a board's chip (routes.toml), for the flow's rules:
 /// the helpers with their iOS versions, and the ways to start it. Read once
-/// per board.
+/// per board of each board data (another Orchard's has its own).
 fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
     use orchard_boards::routes::{self, Kind};
     use std::sync::Mutex;
-    static READ: Mutex<BTreeMap<String, Routes>> = Mutex::new(BTreeMap::new());
-    if let Some(known) = READ.lock().expect("routes lock").get(&board.name) {
+    static READ: Mutex<BTreeMap<std::path::PathBuf, Routes>> = Mutex::new(BTreeMap::new());
+    if let Some(known) = READ.lock().expect("routes lock").get(board.dir()) {
         return known.clone();
     }
     let read = || -> Option<Routes> {
@@ -186,7 +186,7 @@ fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
         Some(Routes { access, boot, kdfu, from_dfu: false })
     };
     let routes = read().unwrap_or_default();
-    READ.lock().expect("routes lock").insert(board.name.clone(), routes.clone());
+    READ.lock().expect("routes lock").insert(board.dir().to_owned(), routes.clone());
     routes
 }
 
@@ -960,6 +960,48 @@ mod tests {
         }
         eprintln!("the ramdisk route on: {with:?}");
         assert!(with.iter().any(|name| name == "n94"), "{with:?}");
+    }
+
+    /// In an orchard checkout (`ORCHARD_TEST_DATA`): every board from A5 to
+    /// A10X that the ramdisk route can serve takes it when nothing is
+    /// chosen, in the window (the plain options) as in the terminal; the
+    /// A11 and later don't.
+    #[test]
+    fn the_ramdisk_route_is_every_boards_default_from_a5_to_a10x() {
+        use orchard_flow::{rules, Options};
+        let Ok(dir) = std::env::var("ORCHARD_TEST_DATA") else {
+            eprintln!("ORCHARD_TEST_DATA is not set; no orchard checkout to read");
+            return;
+        };
+        let catalog = Catalog::open(std::path::Path::new(&dir)).unwrap();
+        let (mut old, mut new, mut later) = (0, 0, 0);
+        for name in catalog.boards().unwrap() {
+            let Ok(board) = catalog.board(&name) else { continue };
+            let Ok(chip) = catalog.board_chip(&board) else { continue };
+            let device = |os| Device { os: OsVersion::Exact(os), ..describe(&catalog, &board, "1") };
+            let takes = |os| rules::helper(&Options::default(), &device(os));
+            match chip.soc.as_str() {
+                _ if chip.image_format == "img3" => {
+                    let serves = board.names_inputs(&["RestoreRamDisk", "RestoreKernelCache"]);
+                    assert_eq!(takes(Version(9, 3, 5)), serves.then_some(Helper::Ramdisk), "{name}");
+                    assert_eq!(takes(Version(10, 3, 4)), None, "{name}");
+                    old += usize::from(serves);
+                }
+                "s5l8960x" | "t7000" | "t7001" | "s8000" | "s8001" | "s8003" | "t8010" | "t8011" => {
+                    for os in [Version(12, 5, 7), Version(14, 8, 0), Version(15, 8, 3)] {
+                        assert_eq!(takes(os), Some(Helper::Ramdisk), "{name}");
+                    }
+                    new += 1;
+                }
+                "t8015" | "t8020" | "t8027" | "t8030" => {
+                    assert_ne!(takes(Version(16, 5, 0)), Some(Helper::Ramdisk), "{name}");
+                    later += 1;
+                }
+                _ => {}
+            }
+        }
+        eprintln!("the ramdisk by default on {old} 32-bit and {new} 64-bit boards, not on {later} later ones");
+        assert!(old > 0 && new > 0 && later > 0);
     }
 
     /// The installer's device (j71b's chip and board, ECID 11223344556677)

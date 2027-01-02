@@ -366,7 +366,6 @@ pub(super) fn flow_options(access: Option<&str>, boot: Option<&str>, tool: &Tool
         from_proxy: false,
         only_room: false,
         asks_linux_password: false,
-        recommend_named: false,
         asks_passcode_history: false,
         settles_storage: false,
         leaves_recovery: false,
@@ -3445,8 +3444,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                             out.term.blank();
                             out.heading("Next, make room", None);
                             let rows = vec![
-                                vec![s(format!("{:<24}", "Split the storage"), FG), s(orchard_flow::for_device(&format!("iPadOS gives up space for {name}")), MUTED)],
-                                vec![s(format!("{:<24}", "Skip this step"), FG), s(orchard_flow::for_device("only if this iPad has been set up before"), MUTED)],
+                                vec![s(format!("{:<24}", "Split storage"), FG), s(orchard_flow::for_device(&format!("iPadOS gives up space for {name}")), MUTED)],
+                                vec![s(format!("{:<24}", "Use existing partitions"), FG), s(orchard_flow::for_device("if this iPad was set up before"), MUTED)],
                             ];
                             match out.term.pick(&rows, 0, "↑ ↓ choose · Enter go on · Esc leave") {
                                 Some(index) => index == 0,
@@ -6318,15 +6317,15 @@ channels = [{ name = "stable" }]
         assert_eq!(row(Some(39)), ["  2  Hold Home and Power together", "     ~10 s"]);
     }
 
-    /// "❯ Split the storage      iPadOS gives up space for Debian": the
+    /// "❯ Split storage           iPadOS gives up space for Debian": the
     /// second column under the first where the row doesn't fit; the mark
     /// stays on the row's first line.
     #[test]
     fn a_choice_of_two_columns_fits_the_terminal() {
         use super::super::term::pick_rows;
         let rows = [
-            vec![s(format!("{:<24}", "Split the storage"), FG), s("iPadOS gives up space for Debian", MUTED)],
-            vec![s(format!("{:<24}", "Skip this step"), FG), s("only if this iPad has been set up before", MUTED)],
+            vec![s(format!("{:<24}", "Split storage"), FG), s("iPadOS gives up space for Debian", MUTED)],
+            vec![s(format!("{:<24}", "Use existing partitions"), FG), s("if this iPad was set up before", MUTED)],
         ];
         for room in ROOMS {
             for (i, row) in rows.iter().enumerate() {
@@ -6341,12 +6340,12 @@ channels = [{ name = "stable" }]
                 if let Some(room) = room {
                     assert!(marked.iter().all(|row| text_width(row) <= room), "{room}: {marked:?}");
                 }
-                let one = room.is_none_or(|room| room >= if i == 0 { 60 } else { 68 });
+                let one = room.is_none_or(|room| room >= if i == 0 { 60 } else { 58 });
                 assert_eq!(marked.len() == 1, one, "{room:?}: {marked:?}");
             }
         }
-        let narrow: Vec<String> = pick_rows(&rows[1], true, Some(39)).iter().map(|row| plain(row)).collect();
-        assert_eq!(narrow, ["  ❯ Skip this step", "      only if this iPad has been set up", "      before"]);
+        let narrow: Vec<String> = pick_rows(&rows[1], true, Some(36)).iter().map(|row| plain(row)).collect();
+        assert_eq!(narrow, ["  ❯ Use existing partitions", "      if this iPad was set up before"]);
     }
 
     /// "  Press y to use the whole iPad instead (iPadOS is erased), or Enter

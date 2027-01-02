@@ -97,7 +97,13 @@ fn runs(cx: &Cx, device: &orchard_flow::Device, mode: UsbMode) -> String {
         },
         UsbMode::Installed => cx.flow.runs_on(&device.id).map(str::to_owned).or_else(|| cx.flow.runs.clone()).unwrap_or_else(|| "Linux".into()),
         UsbMode::Install => "Linux".into(),
-        UsbMode::Dfu | UsbMode::PwnedDfu => "DFU".into(),
+        UsbMode::Dfu => "DFU".into(),
+        // The same state has another name where no boot ROM is opened.
+        UsbMode::PwnedDfu => match device.model {
+            orchard_flow::Model::FireTvStick => "download mode".into(),
+            orchard_flow::Model::Galaxy => "fastboot mode".into(),
+            _ => "pwned DFU".into(),
+        },
         UsbMode::Recovery => "recovery mode".into(),
         UsbMode::Pongo => "Pongo".into(),
         UsbMode::M1n1 => "m1n1".into(),
@@ -384,6 +390,27 @@ mod picker_tests {
         let step = flow_view::view(&none, &program(App::Installer), &Local::default());
         assert_eq!(step.live, Some(Live::Now("Reading the connected devices".into())));
         assert!(step.notices.is_empty());
+    }
+
+    /// Pwned DFU mode is said as what it is, in the line of the one device
+    /// and in the list of several; one that gets there later in the run
+    /// isn't named again.
+    #[test]
+    fn pwned_dfu_mode_is_named_and_the_device_is_said_once() {
+        let at = |mode| Flow { state: State::Found { device: device(), mode, confirm_skip: false, restart: false }, at: Some((device().id, mode)), ..Flow::new() };
+        let line = |mode| {
+            let step = flow_view::view(&at(mode), &program(App::Installer), &Local::default());
+            step.said.iter().find_map(|said| match &said.what {
+                What::Answered(title, answer) if title == "Device" => Some((said.key.clone(), answer.clone())),
+                _ => None,
+            })
+        };
+        let (plain, pwned) = (line(UsbMode::Dfu).unwrap(), line(UsbMode::PwnedDfu).unwrap());
+        assert!(plain.1.ends_with("· DFU") && pwned.1.ends_with("· pwned DFU"), "{plain:?} {pwned:?}");
+        assert_eq!(plain.0, pwned.0);
+        let several = Flow { state: State::Several { devices: vec![Seen { device: phone(), mode: UsbMode::PwnedDfu }, Seen { device: device(), mode: UsbMode::Dfu }] }, ..Flow::new() };
+        let Ask::List { rows, .. } = flow_view::view(&several, &program(App::Installer), &Local::default()).ask else { panic!() };
+        assert_eq!((rows[0].1.as_str(), rows[1].1.as_str()), ("pwned DFU", "DFU"));
     }
 
     /// After the pick the other device is said only where the tool that

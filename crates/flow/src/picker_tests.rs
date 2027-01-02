@@ -201,6 +201,27 @@ fn the_other_device_leaving_after_the_pick_changes_nothing() {
     assert!(matches!(gone.state, State::Connect), "{:?}", gone.state);
 }
 
+/// The pick leaves USB for a moment (a restart, another program's turn):
+/// the others, which the runtime lists again then, are no reason to stop.
+#[test]
+fn the_others_are_not_in_the_way_while_the_pick_is_off_usb() {
+    let both = || vec![other("iPad Air (Wi-Fi)", "ipados"), other("iPhone 4s", "linux")];
+    let (flow_, _) = steps(flow(true), phone_first());
+    let (picked, _) = steps(flow_, vec![Event::Attached { device: pad(), mode: UsbMode::Normal }, Event::Others(both()), Event::ChooseDevice(pad().id), Event::Others(Vec::new()), Event::Beside(both())]);
+    let (gone, _) = steps(picked, vec![Event::Detached { id: pad().id }, Event::Others(vec![other("iPhone 4s", "linux"), other("iPhone 5", "ios")]), Event::Beside(Vec::new())]);
+    assert!(gone.awaits_chosen().is_some() && !gone.refusing() && gone.in_use().is_none(), "{:?}", gone.others);
+    // Back: still none in the way, before the runtime lists them anew.
+    let (back, _) = steps(gone.clone(), vec![Event::Attached { device: pad(), mode: UsbMode::Normal }]);
+    assert!(matches!(back.state, State::Found { .. }) && !back.refusing() && back.beside.len() == 2, "{:?}", back.state);
+    // Choosing another lists them as before.
+    let (again, _) = steps(gone.clone(), vec![Event::ChooseAgain]);
+    assert!(again.chosen.is_none() && again.others.len() == 2, "{:?}", again.state);
+    // Other work on the pick itself is still said.
+    let held = Other { held_by: Some("gaster".into()), ..other(&pad().name, "dfu") };
+    let (held, _) = steps(gone, vec![Event::Others(vec![held])]);
+    assert!(held.refusing() && held.in_use().is_some());
+}
+
 /// Where a tool takes the first device it finds, the one beside the pick
 /// is in the way at that moment, and only then: the iPad Air's checkra1n
 /// (its helper's start, and its start where that is the route), not its

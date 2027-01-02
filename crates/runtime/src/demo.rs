@@ -167,14 +167,6 @@ fn ipad6() -> Device {
 /// Why the start of `ORCHARD_DEMO_START=dfu` fails.
 const FAILS_IN_DFU: &str = "the boot ROM did not run gaster's patch after the USB reset";
 
-thread_local! {
-    /// The demo's device has the ramdisk route too, as routes.toml has it
-    /// (taken only by name): for a program that recommends it
-    /// (`Options::recommend_named`), whose route question shows it. The
-    /// run's own (its thread's): another run in the process has its own.
-    static RAMDISK_ROUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// The cases of the terminal's `install --demo`, by name: each is a set of
 /// the script's switches (the `ORCHARD_DEMO_*` variables it reads), set
 /// here before the driver starts, so that a frontend names the case and
@@ -320,8 +312,9 @@ fn seen(mode: UsbMode) -> Device {
     let own = if arm() { Version(10, 3, 4) } else { Version(16, 5, 0) };
     let os = if mode == UsbMode::Normal { OsVersion::Exact(own) } else { OsVersion::Unknown };
     let mut device = Device { os, ..ipad() };
-    if RAMDISK_ROUTE.with(|route| route.get()) && !device.routes.access.is_empty() {
-        device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
+    // The ramdisk route, first, as routes.toml has it.
+    if !device.routes.access.is_empty() {
+        device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
     }
     device
 }
@@ -653,7 +646,6 @@ pub fn run(app: App, one_app: bool, system: Option<String>, asks_system: bool, c
     let mut flow = Flow { one_app, only_system: system, asks_system: asks_system && !one_app, channel, download_boards: download_boards(firetv()), ramdisk_through_pongo: through_pongo, touch_id_boards: Some(vec!["j71b".to_owned()]), ..Flow::new() };
     // The Options as the run was started with, as the driver hands them on.
     flow.options = given.clone();
-    RAMDISK_ROUTE.with(|route| route.set(given.recommend_named));
     // A program that asks for each step (the command line): its demo says
     // what a published release says (the space it needs, its version, that
     // it reports when it is up), which the window's demo never did.
@@ -1254,11 +1246,11 @@ mod terminal_tests {
     #[test]
     fn an_interrupted_resize_is_continued_at_the_size_approved() {
         const GB: u64 = 1_000_000_000;
-        let options = Options { wait_for_start: false, recommend_named: true, only_room: true, ..Options::default() };
+        let options = Options { wait_for_start: false, only_room: true, ..Options::default() };
         let id = ipad().id;
         let layout = ipados_layout();
         let mut device = seen(UsbMode::Dfu);
-        device.routes.access.insert(0, Access { named: true, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
+        device.routes.access.insert(0, Access { named: false, helper: Helper::Ramdisk, versions: vec![(Version(12, 0, 0), None)] });
         let mut flow = Flow { options, ..Flow::new() };
         let mut effects = Vec::new();
         let feed = |flow: Flow, events: Vec<Event>, effects: &mut Vec<Effect>| {
@@ -1365,7 +1357,7 @@ mod terminal_tests {
     #[test]
     fn the_terminals_resize_by_the_ramdisk_route_plays_to_its_end() {
         const GB: u64 = 1_000_000_000;
-        let given = Options { wait_for_start: true, recommend_named: true, settles_storage: true, leaves_recovery: true, ..Options::default() };
+        let given = Options { wait_for_start: true, settles_storage: true, leaves_recovery: true, ..Options::default() };
         let (events, input) = std::sync::mpsc::channel();
         let (told, heard) = std::sync::mpsc::channel();
         let back = events.clone();

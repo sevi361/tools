@@ -127,12 +127,6 @@ pub struct Options {
     /// the buttons. Off, such a restart just fails with its reason, as it
     /// did. The program's (the command line asks); SetOptions keeps it.
     pub asks_linux_password: bool,
-    /// The helper taken when none is chosen is the first of
-    /// [`helper_choices`], also where the data marks it as taken only by
-    /// name (the ramdisk route): what the command line recommends. Off, the
-    /// data's default ([`default_helper`]), as the window has it. The
-    /// program's; SetOptions keeps it.
-    pub recommend_named: bool,
     /// On the A11, Continue towards palera1n's or the ramdisk's start of
     /// the helper asks first whether a passcode was set since the last
     /// restore (`Flow::confirming_a11`, [`crate::Event::ConfirmA11`]): the
@@ -196,7 +190,6 @@ impl Options {
         self.from_proxy = before.from_proxy;
         self.only_room = before.only_room;
         self.asks_linux_password = before.asks_linux_password;
-        self.recommend_named = before.recommend_named;
         self.asks_passcode_history = before.asks_passcode_history;
         self.settles_storage = before.settles_storage;
         self.leaves_recovery = before.leaves_recovery;
@@ -209,7 +202,7 @@ impl Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false, stop_in_dfu: false, restart_linux: false, orchard: Orchard::Dev, kloader: true, skip_recovery: false, wait_for_start: false, from_proxy: false, only_room: false, asks_linux_password: false, recommend_named: false, asks_passcode_history: false, settles_storage: false, leaves_recovery: false, reconnects: false, picks_device: false, leaves_proxy: false, quiet_fetches: false }
+        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false, stop_in_dfu: false, restart_linux: false, orchard: Orchard::Dev, kloader: true, skip_recovery: false, wait_for_start: false, from_proxy: false, only_room: false, asks_linux_password: false, asks_passcode_history: false, settles_storage: false, leaves_recovery: false, reconnects: false, picks_device: false, leaves_proxy: false, quiet_fetches: false }
     }
 }
 
@@ -311,9 +304,10 @@ pub fn helper_fit(device: &Device, helper: Helper) -> Fit {
     device.routes.access.iter().find(|a| a.helper == helper).map_or(Fit::No, |a| a.fit(device.os))
 }
 
-/// The helper taken when none is chosen: the first that fits, in the data's
-/// order; else the first that may. A route the data marks as taken only by
-/// name (routes.toml: `named`) is never among them. On the A11, Dopamine goes
+/// The data's own default: the first helper that fits, in its order; else
+/// the first that may. A route the data marks as taken only by name
+/// (routes.toml: `named`) is never among them. What is taken is
+/// [`helper`]'s to say. On the A11, Dopamine goes
 /// first where it fits: it works whatever the phone's passcode history, while
 /// palera1n and the ramdisk route work there only if no passcode was set
 /// since the last restore, which the phone doesn't tell (tools#129).
@@ -395,15 +389,15 @@ pub fn passcode_message(device: &Device) -> String {
 }
 
 /// The helper a start of the split uses: the chosen one where it works,
-/// else the default. For a program that recommends by [`helper_choices`]
-/// ([`Options::recommend_named`]): any of those where chosen (the ramdisk
-/// route on the A11, which the data doesn't list there), else their first.
+/// else the recommended one, the first of [`helper_choices`]. The ramdisk
+/// route on the A11, which the data doesn't list there, is only for a program
+/// that asks about the passcode first ([`Options::asks_passcode_history`]).
 pub fn helper(options: &Options, device: &Device) -> Option<Helper> {
-    if options.recommend_named {
-        let choices = helper_choices(device, true);
-        return options.helper.filter(|h| choices.contains(h)).or_else(|| choices.first().copied());
+    let mut choices = helper_choices(device, true);
+    if device.a11 && !options.asks_passcode_history {
+        choices.retain(|h| *h != Helper::Ramdisk);
     }
-    options.helper.filter(|h| helper_fit(device, *h) != Fit::No).or_else(|| default_helper(device))
+    options.helper.filter(|h| choices.contains(h)).or_else(|| choices.first().copied())
 }
 
 /// Whether `start` gets `device` going; from pwned DFU mode only iBSS does.
@@ -605,14 +599,14 @@ pub enum Storage {
     Split,
     /// The device's own system goes for the new one.
     Erase,
+    /// The storage as it is: into the partitions split off before.
+    Skip,
     /// A disk file on this computer: nothing on the device is written.
     DiskFile,
-    /// The storage as it is: into the space split off before.
-    Skip,
 }
 
 /// The Storage question's rows, in their order.
-pub const STORAGE: [Storage; 4] = [Storage::Split, Storage::Erase, Storage::DiskFile, Storage::Skip];
+pub const STORAGE: [Storage; 4] = [Storage::Split, Storage::Erase, Storage::Skip, Storage::DiskFile];
 
 /// One choice in a row of the Options, or of the Storage question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

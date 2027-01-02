@@ -6,7 +6,7 @@ use orchard_flow::recovery::{Phase, Run};
 use orchard_flow::{step, Again, Effect, Layout, Link, Options, SplitRecord};
 
 fn opts() -> Options {
-    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, recommend_named: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Default::default() }
+    Options { wait_for_start: true, from_proxy: true, restart_linux: true, asks_linux_password: true, asks_passcode_history: true, settles_storage: true, leaves_recovery: true, ..Default::default() }
 }
 
 fn dev() -> Device {

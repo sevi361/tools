@@ -830,6 +830,11 @@ impl Board {
         self.boot_data().is_ok_and(|data| data.firmware.values().any(|firmware| names.iter().all(|name| firmware.inputs.contains_key(*name))))
     }
 
+    /// Its directory in the board data it was read from.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The board's boot data, read from `boot.json`.
     pub fn boot_data(&self) -> Result<BootData> {
         let path = self.dir.join("boot.json");

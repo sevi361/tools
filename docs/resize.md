@@ -9,7 +9,8 @@ make room after it, or larger again. In a terminal it asks for everything it
 needs, one question at a time: the device where several are connected, the
 access method where several fit, and the size.
 
-On A7 to A10X devices with iOS 12 or later the recommended method is the
+On A7 to A10X devices with iOS 12 or later, and on A5 to A6X devices up to
+iOS 10.2.1, the recommended method is the
 [ramdisk](#without-starting-ios-ramdisk): the computer does the resize
 from Apple's restore system, and no app is put on the device.
 
@@ -49,8 +50,9 @@ command looks at the connected device (running iOS, or in DFU or recovery
 mode) and offers the routes that fit it, the installer's own choice first;
 Enter takes that one, and without a terminal it is taken without asking.
 That choice is the [ramdisk route](#without-starting-ios-ramdisk) on A7 to
-A10X with iOS 12 or later, Dopamine on the A11 where it takes the iOS
-version, and otherwise the first route of the table that fits.
+A10X with iOS 12 or later and on A5 to A6X up to iOS 10.2.1, Dopamine on
+the A11 where it takes the iOS version, and otherwise the first route of the
+table that fits.
 
 A device that is **jailbroken already** needs none of them, and no computer:
 its package manager installs Resize APFS ([Already jailbroken](#already-jailbroken)).
@@ -153,8 +155,8 @@ the installer app ([install.md](install.md)).
 Apple's own restore system from DFU mode with a program of ours in it, and
 the computer does the resize, as `install --split` does. Nothing is restored
 or updated, and no jailbreak is used. For A7 to A11 devices with iOS 12 or
-later, and for the [32-bit devices](#32-bit-devices-a5-to-a6x). On A7 to A10X it is the route taken when none is named; on the A11
-only when named.
+later, and for the [32-bit devices](#32-bit-devices-a5-to-a6x). On A5 to A10X
+it is the route taken when none is named; on the A11 only when named.
 
 A7 (iPad Air, iPad mini 2 and 3, iPhone 5s): the restore system starts
 through the patched iBSS and iBEC, as on A8 and A9. Run on one iPad Air from a
