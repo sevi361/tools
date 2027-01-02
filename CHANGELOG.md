@@ -20,6 +20,10 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
   that, the terminal stayed at "Starting Omarchy A" until Ctrl-C, although
   the system was installed and running. The wait for an iPhone 5 to start
   iOS again after a failed write ends at its limit in the same way.
+- Firmware recipes can take byte ranges of an input and join them
+  (`ranges@1`). The iPad 2's recipe makes the key file its flash driver
+  needs from the iOS kernel with it, so the iPad 2's own storage shows up
+  in Linux.
 - How long a step took is said in minutes and seconds from a minute on:
   "Installed Omarchy A in 19m 31s" instead of "in 1171 seconds".
 - After a split you approved, the install goes on into the room it made

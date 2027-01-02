@@ -52,6 +52,10 @@ enum Step {
     /// A gzip file, inflated: the A10 camera ISP's firmware is one in the
     /// system volume.
     Gunzip,
+    /// Byte ranges of the input (offset, bytes), one after the other.
+    Ranges {
+        ranges: Vec<(u64, u64)>,
+    },
     /// One member of a ZIP archive, checked against its CRC-32: the A9
     /// iPhones' modem images are in the IPSW's `.bbfw` archive.
     ZipMember {
@@ -555,6 +559,17 @@ fn run(
                 .output(module.as_deref())?
                 .to_vec(),
             Step::Gunzip => gunzip(&data, MAX_FILE)?,
+            Step::Ranges { ranges } => {
+                let mut out = Vec::new();
+                for (offset, bytes) in ranges {
+                    let part = offset
+                        .checked_add(*bytes)
+                        .and_then(|end| data.get(usize::try_from(*offset).ok()?..usize::try_from(end).ok()?))
+                        .ok_or_else(|| Error::new(Code::Format, format!("the range {offset}+{bytes} is outside the input ({} bytes)", data.len())))?;
+                    out.extend_from_slice(part);
+                }
+                out
+            }
             Step::ZipMember { member } => Archive::open(data)?.read(member, MAX_FILE)?,
         };
     }
@@ -843,6 +858,18 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
         ),
         "h4isp-from-services@1" => (Step::H4isp { module: None }, &[]),
         "gunzip@1" => (Step::Gunzip, &[]),
+        "ranges@1" => {
+            let wrong = || Error::new(Code::Format, "step ranges@1 needs a parameter ranges: a list of [offset, bytes] pairs");
+            let list = raw.params.get("ranges").and_then(|v| v.as_array()).filter(|list| !list.is_empty()).ok_or_else(wrong)?;
+            let mut ranges = Vec::new();
+            for pair in list {
+                match pair.as_array().map(|pair| pair.iter().map(|n| n.as_u64()).collect::<Vec<_>>()).as_deref() {
+                    Some([Some(offset), Some(bytes)]) if *bytes > 0 => ranges.push((*offset, *bytes)),
+                    _ => return Err(wrong()),
+                }
+            }
+            (Step::Ranges { ranges }, &["ranges"])
+        }
         "zip-member@1" => (
             Step::ZipMember {
                 member: string("member")?,
@@ -1447,6 +1474,32 @@ mod tests {
         assert_eq!(gunzip(&corrupt, 64).unwrap_err().code, Code::Format);
         assert_eq!(gunzip(&packed, 11).unwrap_err().code, Code::Format);
         assert_eq!(gunzip(&packed, 12).unwrap(), b"isp firmware");
+    }
+
+    #[test]
+    fn the_ranges_step_joins_byte_ranges_of_its_input() {
+        use serde_json::json;
+        let input: Vec<u8> = (0..=255).collect();
+        let with = |ranges: serde_json::Value| catalog::Step { name: "ranges@1".into(), input: Some("kernel".into()), params: [("ranges".to_string(), ranges)].into_iter().collect() };
+        let empty = recipe(&[("kernel", &input)], vec![]);
+        assert_eq!(parse(&with(json!([[200, 2], [10, 3]])), &empty).unwrap(), Some(Step::Ranges { ranges: vec![(200, 2), (10, 3)] }));
+        for wrong in [json!([]), json!([[1]]), json!([[1, 0]]), json!([[1, 2, 3]]), json!([["1", 2]]), json!("1,2")] {
+            assert!(parse(&with(wrong.clone()), &empty).is_err(), "{wrong}");
+        }
+        assert!(parse(&step("ranges@1", Some("kernel"), &[]), &empty).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(&dir.path().join("cache"))).unwrap();
+        store.put(&Key::Sha256(sha256(&input)), &input).unwrap();
+        let board = board(dir.path());
+        let joined = recipe(&[("kernel", &input)], vec![output("lib/firmware/apple/keys.bin", &[200, 201, 10, 11, 12], vec![with(json!([[200, 2], [10, 3]]))])]);
+        let root = dir.path().join("out");
+        Plan::new(&joined).unwrap().build(&mut Inputs::new(&store, &board, &joined), &root).unwrap();
+        assert_eq!(std::fs::read(root.join("lib/firmware/apple/keys.bin")).unwrap(), [200, 201, 10, 11, 12]);
+        // A range past the input's end makes nothing.
+        let outside = recipe(&[("kernel", &input)], vec![output("lib/firmware/apple/keys.bin", &[255], vec![with(json!([[255, 2]]))])]);
+        let refused = Plan::new(&outside).unwrap().build(&mut Inputs::new(&store, &board, &outside), &dir.path().join("none")).unwrap_err();
+        assert!(refused.to_string().contains("outside the input"), "{refused}");
     }
 
     #[test]
