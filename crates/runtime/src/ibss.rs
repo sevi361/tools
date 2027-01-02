@@ -18,7 +18,7 @@ use orchard_device::host::{Connect, DfuMode};
 use orchard_device::session::Session;
 use orchard_device::usb;
 use orchard_flow::Event;
-use orchard_usb::dfu::Pwned;
+use orchard_usb::dfu::{Ending, Pwned};
 use orchard_usb::{Host, Mode, Sent};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -275,7 +275,12 @@ fn start_with(executor: &Executor, session: &mut Session<Host>, board: &str, key
             say("The iBSS runs already: going on with it");
             false
         }
-        false => send_ibss(session, pack::file(&images, "ibss.img4")?, two_stage, &mut say)?,
+        false => {
+            // gaster's commands are there only if it ran in this start, and
+            // not after one that entered the boot ROM earlier.
+            let in_gasters_session = (!pwned || needs_keys) && ENDS_THE_UPLOAD.contains(&chip.soc.as_str());
+            send_ibss(session, pack::file(&images, "ibss.img4")?, two_stage, in_gasters_session, &mut say)?
+        }
     };
 
     if two_stage {
@@ -343,15 +348,31 @@ fn ibss_runs(identity: &orchard_usb::Identity) -> bool {
     identity.chip.is_some() && identity.iboot.is_none() && identity.pwned.is_none()
 }
 
-/// Sends the iBSS to the entered boot ROM. True when the upload's end was not
-/// confirmed but the iBSS runs.
-fn send_ibss(session: &mut Session<Host>, ibss: &[u8], two_stage: bool, say: &mut dyn FnMut(&str)) -> Result<bool> {
-    fresh_dfu_after_gaster(session, say)?;
+/// The chips whose boot ROM ends the iBSS's upload itself, without a USB
+/// reset by the host ([`orchard_usb::dfu::Dfu::send_entered`]): the A7, where
+/// a Mac can lose the device over that reset until the cable is plugged in
+/// again (j71, 2026-12-30). No other chip is known to lose the
+/// device this way.
+const ENDS_THE_UPLOAD: [&str; 1] = ["s5l8960x"];
 
-    say("Sending the patched iBSS");
-    let mut dfu = session.dfu()?;
-    let sent = dfu.send(ibss, session.timeout(Duration::from_secs(60))?).map_err(usb::error);
-    drop(dfu);
+/// Sends the iBSS to the entered boot ROM. True when the upload's end was not
+/// confirmed but the iBSS runs. `in_gasters_session`: the boot ROM is still
+/// in the DFU session gaster left and ends the upload itself; where it does
+/// not take that, the iBSS goes the usual way.
+fn send_ibss(session: &mut Session<Host>, ibss: &[u8], two_stage: bool, in_gasters_session: bool, say: &mut dyn FnMut(&str)) -> Result<bool> {
+    let sent = match in_gasters_session {
+        true => send_in_gasters_session(session, ibss, say)?,
+        false => None,
+    };
+    let sent = match sent {
+        Some(sent) => sent,
+        None => {
+            fresh_dfu_after_gaster(session, say)?;
+            say("Sending the patched iBSS");
+            let mut dfu = session.dfu()?;
+            dfu.send(ibss, session.timeout(Duration::from_secs(60))?).map_err(usb::error)
+        }
+    };
     // The boot ROM can have taken the iBSS while the answer to the upload's
     // end got lost (a Mac's "not responding", 0xe00002ed): then the iBSS
     // runs, and only what shows up on USB says so. The error stands when it
@@ -366,6 +387,36 @@ fn send_ibss(session: &mut Session<Host>, ibss: &[u8], two_stage: bool, say: &mu
             say("The iBSS runs: going on");
             Ok(true)
         }
+    }
+}
+
+/// The iBSS in the DFU session gaster left. None when nothing of it was sent
+/// and the usual way is open.
+fn send_in_gasters_session(session: &mut Session<Host>, ibss: &[u8], say: &mut dyn FnMut(&str)) -> Result<Option<Result<()>>> {
+    let Some(version) = session.device().identity.iboot.clone() else { return Ok(None) };
+    let timeout = session.timeout(Duration::from_secs(60))?;
+    // A boot ROM that is connecting again just now is waited for the usual way.
+    let Ok(mut dfu) = session.dfu() else { return Ok(None) };
+    say("Sending the patched iBSS; the device ends the upload itself");
+    Ok(upload_ended(dfu.send_entered(&version, ibss, timeout), say))
+}
+
+/// What an upload the device ends itself came to; None: nothing was sent.
+fn upload_ended(ending: std::result::Result<Ending, orchard_usb::Error>, say: &mut dyn FnMut(&str)) -> Option<Result<()>> {
+    match ending {
+        Ok(Ending::Device) => {
+            say("The device left USB by itself");
+            Some(Ok(()))
+        }
+        Ok(Ending::Reset) => {
+            say("The device did not leave USB by itself; it was reset");
+            Some(Ok(()))
+        }
+        Ok(Ending::NotSent) => {
+            say("The boot ROM did not take gaster's commands; the iBSS goes with a USB reset");
+            None
+        }
+        Err(e) => Some(Err(usb::error(e))),
     }
 }
 
@@ -1133,6 +1184,17 @@ mod tests {
         assert_eq!(after_clear(&Err(usb_error(Kind::Fault))), AfterClear::NewSession);
         // IOKit's 0xe00002ed (not responding) on an Intel Mac arrives as Other.
         assert_eq!(after_clear(&Err(usb_error(Kind::Other))), AfterClear::CheckIdle);
+    }
+
+    /// Only an iBSS of which nothing was sent goes again with a USB reset: a
+    /// failed upload can have started it, and is looked at instead.
+    #[test]
+    fn an_upload_goes_the_usual_way_only_when_nothing_was_sent() {
+        let quiet = &mut |_: &str| {};
+        assert!(matches!(upload_ended(Ok(Ending::Device), quiet), Some(Ok(()))));
+        assert!(matches!(upload_ended(Ok(Ending::Reset), quiet), Some(Ok(()))));
+        assert!(upload_ended(Ok(Ending::NotSent), quiet).is_none());
+        assert!(matches!(upload_ended(Err(usb_error(orchard_usb::Kind::Other)), quiet), Some(Err(_))));
     }
 
     struct Reads(std::result::Result<orchard_usb::dfu::Status, orchard_usb::Error>);

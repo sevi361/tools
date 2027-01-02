@@ -10,6 +10,9 @@ use crate::{Device, Error, Kind, Mode, Sent};
 use serde::Serialize;
 use std::time::Duration;
 
+mod entered;
+pub use entered::Ending;
+
 const BLOCK: usize = 0x800;
 
 /// The payload that receives a raw image on a pwned boot ROM.

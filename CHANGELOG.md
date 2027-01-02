@@ -584,6 +584,11 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
   device's new USB node when it comes back after checkm8's DFU abort, is no
   longer competing with them while checkra1n 0.12.4 opens that node
   (tools#458).
+- On the iPad Air, iPad mini 2 and 3 and iPhone 5s the start through Apple's
+  own iBSS no longer resets the USB connection: the device ends the upload
+  itself. After that reset a Mac could lose the device until its cable was
+  plugged in again. Where the device doesn't take it, the start goes on as
+  before.
 
 ### Installer and launcher
 
