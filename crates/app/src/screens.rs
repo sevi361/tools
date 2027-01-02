@@ -660,7 +660,7 @@ fn found(app: orchard_flow::App, one_app: bool, device: &Device, mode: UsbMode, 
     let room = matches!(view.next, Next::RoomAfterRestart | Next::RoomWithHelperApp | Next::RoomGuided | Next::RoomFromDfu);
     let make_room = one_app && room;
     let mut header = if make_room {
-        div().flex().flex_col().gap(px(12.)).w_full().child(title(format!("Make room for {sys}")))
+        div().flex().flex_col().gap(px(12.)).w_full().child(title("Split storage"))
     } else {
         div().flex().flex_col().gap(px(12.)).w_full().child(title(format!("Found your {name}"))).child(line)
     };
@@ -677,10 +677,10 @@ fn found(app: orchard_flow::App, one_app: bool, device: &Device, mode: UsbMode, 
         format!("{}{}.", steps[..1].to_uppercase(), &steps[1..])
     };
     let (heading, body): (String, String) = match view.next {
-        Next::RoomAfterRestart => ("Next, make room".into(), format!("Your {name} restarts and the installer walks you through the next steps to split the storage between {os} and {sys}.")),
-        Next::RoomWithHelperApp => ("Next, make room".into(), format!("The installer starts a helper app on your {name} to split the storage between {os} and {sys}.")),
-        Next::RoomGuided => ("Next, make room".into(), format!("The installer walks you through the next steps to split the storage between {os} and {sys}.")),
-        Next::RoomFromDfu => ("Next, make room".into(), format!("The installer starts your {name} to split the storage between {os} and {sys}.")),
+        Next::RoomAfterRestart => ("Next, split the storage".into(), format!("Your {name} restarts and the installer walks you through the next steps to split the storage between {os} and {sys}.")),
+        Next::RoomWithHelperApp => ("Next, split the storage".into(), format!("The installer starts a helper app on your {name} to split the storage between {os} and {sys}.")),
+        Next::RoomGuided => ("Next, split the storage".into(), format!("The installer walks you through the next steps to split the storage between {os} and {sys}.")),
+        Next::RoomFromDfu => ("Next, split the storage".into(), format!("The installer starts your {name} to split the storage between {os} and {sys}.")),
         Next::Install => (format!("Next, install {sys}"), format!("The installer starts your {name} and installs {sys}.")),
         Next::StartSystem if matches!(mode, UsbMode::Dfu | UsbMode::PwnedDfu) => {
             ("Next, start the installed system".into(), format!("Orchard starts the system installed on your {name}. If there is more than one, you choose."))
@@ -704,7 +704,7 @@ fn found(app: orchard_flow::App, one_app: bool, device: &Device, mode: UsbMode, 
         next = next.child(paragraph("If you have done this before, you can skip this step."));
     }
     if view.can_make_room {
-        next = next.child(paragraph("If the storage isn't split yet, make room first."));
+        next = next.child(paragraph("If the storage isn't split yet, do that first."));
     }
     let mut column = column().child(header).child(next);
     if view.can_continue {
@@ -713,7 +713,7 @@ fn found(app: orchard_flow::App, one_app: bool, device: &Device, mode: UsbMode, 
             actions = actions.child(secondary("skip", "Skip this step", 16., 9., Event::Skip, cx));
         }
         if view.can_make_room {
-            actions = actions.child(secondary("make-room", "Make room first", 16., 9., Event::MakeRoom, cx));
+            actions = actions.child(secondary("make-room", "Split storage first", 16., 9., Event::MakeRoom, cx));
         }
         if let Some(kind) = view.options {
             actions = actions.child(options_link(kind, cx));
@@ -764,7 +764,7 @@ fn version_unsupported(device: &Device, cx: &mut Context<Installer>) -> Div {
         .child(div().text_size(px(14.)).text_color(c(BLUE)).child("See supported devices on GitHub"))
         .child(icon("arrow-up-right", 14., c(BLUE)));
     let link = div().pt(px(4.)).flex().flex_row().child(pressable(supported, link_ring, cx, |_, _, cx| cx.open_url(SUPPORTED_DEVICES)));
-    column().child(header).child(div().w(px(342.)).flex().flex_col().gap(px(10.)).child(paragraph(format!("Making room on this {name} needs {os} {}.", ranges.join(" or ")))).child(link))
+    column().child(header).child(div().w(px(342.)).flex().flex_col().gap(px(10.)).child(paragraph(format!("Splitting the storage of this {name} needs {os} {}.", ranges.join(" or ")))).child(link))
 }
 
 /// 1.7: in DFU, but not supported.

@@ -204,9 +204,9 @@ pub fn storage(cx: &Cx, rows: &[Choice<Storage>], key: String, confirms: bool) -
 
 /// A row's name and what it means.
 fn words(cx: &Cx, row: Storage) -> (String, String) {
-    let (os, name) = (cx.os(), cx.system());
+    let os = cx.os();
     match row {
-        Storage::Split => ("Split storage".to_owned(), format!("makes room for {name}")),
+        Storage::Split => ("Split storage".to_owned(), format!("keeps {os}, apps and data")),
         Storage::Erase => (format!("Erase {os}"), "deletes all apps and data".to_owned()),
         Storage::DiskFile => (super::prompts::DISK_FILE.to_owned(), cx.says("iPadOS stays as it is")),
         Storage::Skip => (SKIP.to_owned(), "if storage is already split".to_owned()),

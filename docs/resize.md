@@ -146,7 +146,7 @@ iOS 12 to 14 gets the package that installs into the system
 (`iphoneos-arm`: unc0ver, Chimera, Odyssey, checkra1n); iOS 15 and later the
 rootless one under `/var/jb` (`iphoneos-arm64`: Dopamine, palera1n). Both
 come with each Resize APFS release from 0.6.0 on. To install afterwards,
-`orchard install` without resizing (`--no-split`), or Skip at "make room" in
+`orchard install` without resizing (`--no-split`), or Skip at "Split storage" in
 the installer app ([install.md](install.md)).
 
 ## Without starting iOS: ramdisk

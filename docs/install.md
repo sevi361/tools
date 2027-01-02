@@ -263,7 +263,7 @@ orchard --json install NAME --yes --no-ssh \
 recommended route is taken: `ramdisk` on A5 to A10X wherever it takes the
 iOS version, Dopamine on the A11 where it fits, else the first route that
 fits. The installer's window takes the same one. Naming a route also
-answers "Next, make room": the run goes to the split screen without asking
+answers "Next, split the storage": the run goes to the split screen without asking
 whether to split. `--dopamine`, `--amethyst` and `--ramdisk` are short
 forms, as `orchard resize` has them.
 palera1n and checkra1n are boot routes too, so they have no short form here:
@@ -301,7 +301,7 @@ and tap Continue again.
 A device that is **jailbroken already** can resize with its own jailbreak
 instead: install Resize APFS from its package manager, make room there
 ([resize.md](resize.md#already-jailbroken)), then install with `--no-split`
-(Skip at "make room" in the installer app).
+(Skip at "Split storage" in the installer app).
 
 ## DFU mode
 

@@ -423,7 +423,7 @@ fn found_stop(out: &mut Out, device: &orchard_flow::Device, mode: UsbMode, view:
                 .collect();
             let said = orchard_flow::for_device("This iPadOS version isn't supported yet");
             out.fail(said);
-            out.sub(orchard_flow::for_device(&format!("Making room on this iPad needs iPadOS {}.", ranges.join(" or "))).to_owned());
+            out.sub(orchard_flow::for_device(&format!("Splitting the storage of this iPad needs iPadOS {}.", ranges.join(" or "))).to_owned());
             out.muted("Supported devices: https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md");
             return Some((Exit::Unsupported, "unsupported-version", said.to_owned()));
         }
@@ -3442,9 +3442,9 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                         None if args.access_route().is_some() => true,
                         None => {
                             out.term.blank();
-                            out.heading("Next, make room", None);
+                            out.heading("Next, split the storage", None);
                             let rows = vec![
-                                vec![s(format!("{:<24}", "Split storage"), FG), s(format!("makes room for {name}"), MUTED)],
+                                vec![s(format!("{:<24}", "Split storage"), FG), s(orchard_flow::for_device("keeps iPadOS, apps and data"), MUTED)],
                                 vec![s(format!("{:<24}", "Use existing partitions"), FG), s(orchard_flow::for_device("if this iPad was set up before"), MUTED)],
                             ];
                             match out.term.pick(&rows, 0, "↑ ↓ choose · Enter go on · Esc leave") {
@@ -6364,14 +6364,14 @@ channels = [{ name = "stable" }]
         assert_eq!(row(Some(39)), ["  2  Hold Home and Power together", "     ~10 s"]);
     }
 
-    /// "❯ Split storage           makes room for Debian": the
+    /// "❯ Split storage           keeps iPadOS, apps and data": the
     /// second column under the first where the row doesn't fit; the mark
     /// stays on the row's first line.
     #[test]
     fn a_choice_of_two_columns_fits_the_terminal() {
         use super::super::term::pick_rows;
         let rows = [
-            vec![s(format!("{:<24}", "Split storage"), FG), s("makes room for Debian", MUTED)],
+            vec![s(format!("{:<24}", "Split storage"), FG), s("keeps iPadOS, apps and data", MUTED)],
             vec![s(format!("{:<24}", "Use existing partitions"), FG), s("if this iPad was set up before", MUTED)],
         ];
         for room in ROOMS {
@@ -6387,7 +6387,7 @@ channels = [{ name = "stable" }]
                 if let Some(room) = room {
                     assert!(marked.iter().all(|row| text_width(row) <= room), "{room}: {marked:?}");
                 }
-                let one = room.is_none_or(|room| room >= if i == 0 { 49 } else { 58 });
+                let one = room.is_none_or(|room| room >= if i == 0 { 55 } else { 58 });
                 assert_eq!(marked.len() == 1, one, "{room:?}: {marked:?}");
             }
         }

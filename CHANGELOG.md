@@ -13,6 +13,8 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 
 ### Command line
 
+- "Split storage" says what it means for the device: "keeps iPadOS, apps and
+  data". The terminal and the window no longer say "make room".
 - The size of the split stays asked once the ramdisk has read the storage, in
   the install and in `orchard resize`. On an iPhone 4s the question ended by
   itself a moment after it appeared and the install was back at "Where to
