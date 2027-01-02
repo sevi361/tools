@@ -988,8 +988,9 @@ mod tests {
             match chip.soc.as_str() {
                 _ if chip.image_format == "img3" => {
                     let serves = board.names_inputs(&["RestoreRamDisk", "RestoreKernelCache"]);
-                    assert_eq!(takes(Version(9, 3, 5)), serves.then_some(Helper::Ramdisk), "{name}");
-                    assert_eq!(takes(Version(10, 3, 4)), None, "{name}");
+                    for os in [Version(9, 3, 5), Version(10, 3, 4)] {
+                        assert_eq!(takes(os), serves.then_some(Helper::Ramdisk), "{name}");
+                    }
                     old += usize::from(serves);
                 }
                 "s5l8960x" | "t7000" | "t7001" | "s8000" | "s8001" | "s8003" | "t8010" | "t8011" => {

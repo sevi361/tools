@@ -21,6 +21,9 @@ request raises the version in Cargo.toml (e.g. to 0.5.0) and renames
 - `orchard launch --list` leaves a device that waits in m1n1 there, also where
   m1n1 can't read its storage or nothing is installed. It restarted the device
   and went on to start it.
+- An install stops with a clear message when the list of Orchard's kernel
+  packages is missing on the server. It went on without the kernel package, and
+  the installed system then got no kernel updates.
 - With several devices connected, every command lists them at once and any can
   be picked. It no longer waits up to 6 seconds for one that doesn't answer,
   and no longer asks to unplug devices because none has said which one it is.
